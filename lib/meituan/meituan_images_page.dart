@@ -895,7 +895,7 @@ class _MaterialCertTabState extends State<MaterialCertTab> {
     try {
       final file = await CertificateManager.certificateFile();
       final bytes = await file.readAsBytes();
-      final path = await FilePicker.platform.saveFile(
+      final path = await FilePicker.saveFile(
         fileName: 'ProxyPinCA.crt',
         bytes: bytes,
       );
