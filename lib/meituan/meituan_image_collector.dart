@@ -1,26 +1,34 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:proxypin/network/bin/configuration.dart';
+import 'package:proxypin/network/components/host_filter.dart';
 import 'package:proxypin/network/http/content_type.dart' as pp_ct;
 import 'package:proxypin/network/http/http.dart' as pp_http;
 
 enum MeituanDownloadStatus { idle, downloading, saved, failed }
 
+enum MeituanMediaKind { decor, dish, video }
+
 class MeituanImageItem {
   final String id;
   final String rawUrl;
   final String originalUrl;
-  final String source; // 'image' | 'api'
+  final String source; // 'image' | 'api' | 'video'
   final String host;
+  final MeituanMediaKind kind;
   final DateTime capturedAt;
 
   MeituanDownloadStatus status;
   String? savedPath;
+  String? cachePath;
   int? byteSize;
   String? errorMessage;
+  bool usedCacheFallback;
 
   MeituanImageItem({
     required this.id,
@@ -28,15 +36,89 @@ class MeituanImageItem {
     required this.originalUrl,
     required this.source,
     required this.host,
+    required this.kind,
     required this.capturedAt,
     this.status = MeituanDownloadStatus.idle,
     this.savedPath,
+    this.cachePath,
     this.byteSize,
     this.errorMessage,
+    this.usedCacheFallback = false,
   });
+
+  bool get isVideo => kind == MeituanMediaKind.video;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'rawUrl': rawUrl,
+        'originalUrl': originalUrl,
+        'source': source,
+        'host': host,
+        'kind': kind.name,
+        'capturedAt': capturedAt.toIso8601String(),
+        'status': status == MeituanDownloadStatus.saved ? 'saved' : 'idle',
+        'savedPath': savedPath,
+        'cachePath': cachePath,
+        'byteSize': byteSize,
+      };
+
+  factory MeituanImageItem.fromJson(Map<String, dynamic> json) {
+    final kindStr = (json['kind'] as String?) ?? 'decor';
+    final kind = MeituanMediaKind.values.firstWhere(
+      (e) => e.name == kindStr,
+      orElse: () => MeituanMediaKind.decor,
+    );
+    return MeituanImageItem(
+      id: (json['id'] as String?) ?? '${DateTime.now().microsecondsSinceEpoch}',
+      rawUrl: (json['rawUrl'] as String?) ?? '',
+      originalUrl: (json['originalUrl'] as String?) ?? '',
+      source: (json['source'] as String?) ?? 'image',
+      host: (json['host'] as String?) ?? 'meituan',
+      kind: kind,
+      capturedAt: DateTime.tryParse((json['capturedAt'] as String?) ?? '') ?? DateTime.now(),
+      status: json['status'] == 'saved' ? MeituanDownloadStatus.saved : MeituanDownloadStatus.idle,
+      savedPath: json['savedPath'] as String?,
+      cachePath: json['cachePath'] as String?,
+      byteSize: json['byteSize'] as int?,
+    );
+  }
 }
 
-/// 美团 / 大众点评装修原图嗅探与还原下载引擎
+class MaterialHistorySession {
+  final String id;
+  final DateTime createdAt;
+  String note;
+  final List<MeituanImageItem> items;
+
+  MaterialHistorySession({
+    required this.id,
+    required this.createdAt,
+    required this.items,
+    this.note = '',
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'createdAt': createdAt.toIso8601String(),
+        'note': note,
+        'items': items.map((e) => e.toJson()).toList(),
+      };
+
+  factory MaterialHistorySession.fromJson(Map<String, dynamic> json) {
+    final list = (json['items'] as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => MeituanImageItem.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+    return MaterialHistorySession(
+      id: (json['id'] as String?) ?? '${DateTime.now().millisecondsSinceEpoch}',
+      createdAt: DateTime.tryParse((json['createdAt'] as String?) ?? '') ?? DateTime.now(),
+      note: (json['note'] as String?) ?? '',
+      items: list,
+    );
+  }
+}
+
+/// 门店素材（美团/外卖/点评装修原图与视频）嗅探、去压缩还原、历史归档引擎
 class MeituanImageCollector {
   MeituanImageCollector._();
 
@@ -45,12 +127,22 @@ class MeituanImageCollector {
   static const MethodChannel _mediaChannel = MethodChannel('com.network.proxy/media_save');
 
   final ValueNotifier<List<MeituanImageItem>> items = ValueNotifier<List<MeituanImageItem>>([]);
-  final ValueNotifier<bool> autoSave = ValueNotifier<bool>(false);
-  final ValueNotifier<bool> filterSmallIcons = ValueNotifier<bool>(true);
+  final ValueNotifier<List<MaterialHistorySession>> histories = ValueNotifier<List<MaterialHistorySession>>([]);
+  final ValueNotifier<bool> onlyMediaCdnSsl = ValueNotifier<bool>(true);
 
   final Map<String, MeituanImageItem> _byOriginalUrl = {};
-  final Set<String> _pendingAutoDownloads = {};
   static const int _maxItems = 800;
+  bool _initialized = false;
+
+  /// 防报错模式：仅对图片/视频 CDN 域名做 HTTPS 解密，美团主业务/风控接口透传不报错
+  static const List<String> mediaCdnWhitelistPatterns = [
+    '*.meituan.net',
+    '*.dpfile.com',
+    'img.meituan.com',
+    'p0.meituan.com',
+    'p1.meituan.com',
+    '*.elemecdn.com',
+  ];
 
   static const List<String> _meituanDomains = [
     'meituan.net',
@@ -58,6 +150,7 @@ class MeituanImageCollector {
     'meituan.com',
     'dianping.com',
     'sankuai.com',
+    'elemecdn.com',
   ];
 
   static const List<String> _imageHostHints = [
@@ -73,19 +166,55 @@ class MeituanImageCollector {
     'vfile.meituan.net',
     'meituan.net',
     'dpfile.com',
+    'elemecdn.com',
   ];
 
   static final RegExp _urlInTextReg = RegExp(
-    r'''https?:\\?/\\?/[a-zA-Z0-9._\-]+(?:meituan\.net|dpfile\.com|sankuai\.com|meituan\.com|dianping\.com)[^\s"'<>\\`\[\]{}()]+''',
+    r'''https?:\\?/\\?/[a-zA-Z0-9._\-]+(?:meituan\.net|dpfile\.com|sankuai\.com|meituan\.com|dianping\.com|elemecdn\.com)[^\s"'<>\\`\[\]{}()]+''',
     caseSensitive: false,
   );
 
   static final RegExp _sizeSegmentReg = RegExp(r'/\d{2,4}\.\d{2,4}(?:\.\d{1,3})?/');
   static final RegExp _imageExtReg = RegExp(r'\.(jpg|jpeg|png|webp|gif|bmp|avif)(?:[@?].*)?$', caseSensitive: false);
+  static final RegExp _videoExtReg = RegExp(r'\.(mp4|mov)(?:[@?].*)?$', caseSensitive: false);
   static final RegExp _noiseKeywordReg = RegExp(
-    r'(?:avatar|favicon|emoji|sticker|badge|icon[_/\-]|logo[_/\-]|loading|placeholder|watermark_icon)',
+    r'(?:avatar|favicon|emoji|sticker|badge|icon[_/\-]|loading|placeholder|watermark_icon)',
     caseSensitive: false,
   );
+  static final RegExp _dishPathReg = RegExp(
+    r'(?:/dish/|/food/|/menu/|/spu/|/product/|/wmproduct/)',
+    caseSensitive: false,
+  );
+
+  /// 应用启动时加载历史记录并应用默认防报错白名单
+  Future<void> init(Configuration configuration) async {
+    if (_initialized) return;
+    _initialized = true;
+
+    // 默认启用 HTTPS 抓包与防报错 CDN 白名单
+    if (!configuration.enableSsl) {
+      configuration.enableSsl = true;
+    }
+    applySslCdnMode(configuration, onlyMediaCdnSsl.value, flush: true);
+    await _loadHistory();
+  }
+
+  /// 切换「仅解密素材 CDN（防美团报错）」或「全域名解密」
+  void applySslCdnMode(Configuration configuration, bool cdnOnly, {bool flush = true}) {
+    onlyMediaCdnSsl.value = cdnOnly;
+    HostFilter.whitelist.list.clear();
+    if (cdnOnly) {
+      for (final p in mediaCdnWhitelistPatterns) {
+        HostFilter.whitelist.add(p);
+      }
+      HostFilter.whitelist.enabled = true;
+    } else {
+      HostFilter.whitelist.enabled = false;
+    }
+    if (flush) {
+      unawaited(configuration.flushConfig());
+    }
+  }
 
   bool _isMeituanHost(String host) {
     final lower = host.toLowerCase();
@@ -114,6 +243,12 @@ class MeituanImageCollector {
       url = 'https://${url.substring(7)}';
     }
 
+    // 视频链接保留 query（很多视频带签名 token）
+    final lower = url.toLowerCase();
+    if (lower.contains('.mp4') || lower.contains('decorationvideo')) {
+      return url;
+    }
+
     // 1. 去掉美团/阿里云 CDN 的 @ 裁剪缩放参数，如 @750w_1l.webp / @100q / @!thumb
     final atIdx = url.indexOf('@');
     if (atIdx > 8) {
@@ -136,7 +271,6 @@ class MeituanImageCollector {
     }
 
     // 3. 去掉路径中的 /{w}.{h}/ 或 /{w}.{h}.{q}/ 动态缩略段
-    // 例如 https://p0.meituan.net/waimaipoi/200.200/abc.jpg -> https://p0.meituan.net/waimaipoi/abc.jpg
     url = url.replaceAll(_sizeSegmentReg, '/');
 
     // 4. 还原强转后缀，如 .jpg.webp -> .jpg, .png.webp -> .png
@@ -146,6 +280,14 @@ class MeituanImageCollector {
     );
 
     return url;
+  }
+
+  bool _looksLikeVideoUrl(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || !uri.hasAuthority) return false;
+    if (!_isMeituanHost(uri.host)) return false;
+    final lower = url.toLowerCase();
+    return _videoExtReg.hasMatch(uri.path) || lower.contains('decorationvideo') || lower.contains('sucai_video');
   }
 
   bool _looksLikeImageUrl(String url) {
@@ -168,11 +310,10 @@ class MeituanImageCollector {
       return false;
     }
 
-    if (filterSmallIcons.value && _noiseKeywordReg.hasMatch(pathLower)) {
+    if (_noiseKeywordReg.hasMatch(pathLower)) {
       return false;
     }
 
-    // 常见美团图片路径：带扩展名，或位于 p0/p1/img/qcloud.dpfile.com 下的 hash 资源路径
     if (_imageExtReg.hasMatch(url)) return true;
     final hostLower = uri.host.toLowerCase();
     if ((hostLower.startsWith('p0.') ||
@@ -186,18 +327,26 @@ class MeituanImageCollector {
     return false;
   }
 
-  /// 在 onRequest 时检查是否为美团图片直连请求
+  MeituanMediaKind _classifyKind(String url, {required bool isVideo}) {
+    if (isVideo) return MeituanMediaKind.video;
+    if (_dishPathReg.hasMatch(url)) return MeituanMediaKind.dish;
+    return MeituanMediaKind.decor;
+  }
+
+  /// 在 onRequest 时检查图片或视频请求
   void inspectRequest(pp_http.HttpRequest request) {
     try {
       final url = request.requestUrl;
       if (url.isEmpty) return;
-      if (_looksLikeImageUrl(url)) {
-        _addCandidate(url, source: 'image');
+      if (_looksLikeVideoUrl(url)) {
+        _addCandidate(url, source: 'video', isVideo: true);
+      } else if (_looksLikeImageUrl(url)) {
+        _addCandidate(url, source: 'image', isVideo: false);
       }
     } catch (_) {}
   }
 
-  /// 在 onResponse 时同时检查图片响应与 JSON/HTML 接口里的装修图链接
+  /// 在 onResponse 时同时检查图片/视频响应（并落盘抓包缓存做兜底）与 JSON 接口链接
   void inspectResponse(pp_http.HttpRequest? request, pp_http.HttpResponse response) {
     try {
       final reqUrl = request?.requestUrl ?? response.requestUrl ?? '';
@@ -206,9 +355,19 @@ class MeituanImageCollector {
       if (uri == null || !_isMeituanHost(uri.host)) return;
 
       final ct = response.contentType;
+      final contentTypeHeader = (response.headers.contentType).toLowerCase();
+
+      if (contentTypeHeader.contains('video/') || _looksLikeVideoUrl(reqUrl)) {
+        _addCandidate(reqUrl, source: 'video', isVideo: true);
+        return;
+      }
+
       if (ct == pp_ct.ContentType.image) {
         if (_looksLikeImageUrl(reqUrl)) {
-          _addCandidate(reqUrl, source: 'image');
+          final item = _addCandidate(reqUrl, source: 'image', isVideo: false);
+          if (item != null && response.body != null && response.body!.length >= 1024) {
+            unawaited(_saveResponseCache(item, Uint8List.fromList(response.body!)));
+          }
         }
         return;
       }
@@ -217,9 +376,18 @@ class MeituanImageCollector {
           ct == pp_ct.ContentType.html ||
           ct == pp_ct.ContentType.text ||
           ct == pp_ct.ContentType.js) {
-        // 异步解码响应体（兼容 gzip / br / zstd），避免阻塞抓包主链路
         unawaited(_extractFromBody(response));
       }
+    } catch (_) {}
+  }
+
+  Future<void> _saveResponseCache(MeituanImageItem item, Uint8List bytes) async {
+    try {
+      if (item.cachePath != null) return;
+      final dir = await _imageCacheDir();
+      final file = File('${dir.path}${Platform.pathSeparator}${item.id}.cache');
+      await file.writeAsBytes(bytes, flush: false);
+      item.cachePath = file.path;
     } catch (_) {}
   }
 
@@ -227,24 +395,30 @@ class MeituanImageCollector {
     try {
       final bodyStr = await response.decodeBodyString();
       if (bodyStr.isEmpty || bodyStr.length > 4 * 1024 * 1024) return;
-      if (!bodyStr.contains('meituan.net') && !bodyStr.contains('dpfile.com')) return;
+      if (!bodyStr.contains('meituan.net') &&
+          !bodyStr.contains('dpfile.com') &&
+          !bodyStr.contains('elemecdn.com')) {
+        return;
+      }
 
       final matches = _urlInTextReg.allMatches(bodyStr);
       for (final m in matches) {
         final raw = m.group(0);
         if (raw == null || raw.isEmpty) continue;
         final cleaned = raw.replaceAll(r'\/', '/').replaceAll(r'\u002F', '/');
-        if (_looksLikeImageUrl(cleaned)) {
-          _addCandidate(cleaned, source: 'api');
+        if (_looksLikeVideoUrl(cleaned)) {
+          _addCandidate(cleaned, source: 'video', isVideo: true);
+        } else if (_looksLikeImageUrl(cleaned)) {
+          _addCandidate(cleaned, source: 'api', isVideo: false);
         }
       }
     } catch (_) {}
   }
 
-  void _addCandidate(String rawUrl, {required String source}) {
+  MeituanImageItem? _addCandidate(String rawUrl, {required String source, required bool isVideo}) {
     final originalUrl = normalizeOriginalUrl(rawUrl);
-    if (originalUrl.isEmpty) return;
-    if (_byOriginalUrl.containsKey(originalUrl)) return;
+    if (originalUrl.isEmpty) return null;
+    if (_byOriginalUrl.containsKey(originalUrl)) return _byOriginalUrl[originalUrl];
 
     final uri = Uri.tryParse(originalUrl);
     final item = MeituanImageItem(
@@ -253,6 +427,7 @@ class MeituanImageCollector {
       originalUrl: originalUrl,
       source: source,
       host: uri?.host ?? 'meituan',
+      kind: _classifyKind(originalUrl, isVideo: isVideo),
       capturedAt: DateTime.now(),
     );
 
@@ -264,16 +439,11 @@ class MeituanImageCollector {
       _byOriginalUrl.remove(removed.originalUrl);
     }
     items.value = current;
-
-    if (autoSave.value && !_pendingAutoDownloads.contains(originalUrl)) {
-      _pendingAutoDownloads.add(originalUrl);
-      unawaited(downloadAndSave(item).whenComplete(() => _pendingAutoDownloads.remove(originalUrl)));
-    }
+    return item;
   }
 
   void clear() {
     _byOriginalUrl.clear();
-    _pendingAutoDownloads.clear();
     items.value = [];
   }
 
@@ -281,32 +451,112 @@ class MeituanImageCollector {
     items.value = List<MeituanImageItem>.from(items.value);
   }
 
-  /// 下载原图（失败自动回退原始抓包 URL）并保存到系统相册 Pictures/MeituanOrig
+  /// 停止抓包时自动把本次素材归档进历史记录
+  Future<MaterialHistorySession?> archiveCurrentSession() async {
+    final current = items.value;
+    if (current.isEmpty) return null;
+
+    final session = MaterialHistorySession(
+      id: '${DateTime.now().millisecondsSinceEpoch}',
+      createdAt: DateTime.now(),
+      items: List<MeituanImageItem>.from(current),
+    );
+    final list = List<MaterialHistorySession>.from(histories.value);
+    list.insert(0, session);
+    if (list.length > 50) {
+      list.removeRange(50, list.length);
+    }
+    histories.value = list;
+    await _persistHistory();
+    return session;
+  }
+
+  Future<void> updateHistoryNote(String sessionId, String note) async {
+    final list = List<MaterialHistorySession>.from(histories.value);
+    for (final s in list) {
+      if (s.id == sessionId) {
+        s.note = note.trim();
+        break;
+      }
+    }
+    histories.value = list;
+    await _persistHistory();
+  }
+
+  Future<void> deleteHistory(String sessionId) async {
+    final list = List<MaterialHistorySession>.from(histories.value);
+    list.removeWhere((s) => s.id == sessionId);
+    histories.value = list;
+    await _persistHistory();
+  }
+
+  Future<void> clearHistory() async {
+    histories.value = [];
+    await _persistHistory();
+  }
+
+  Future<int> getCacheSizeBytes() async {
+    int total = 0;
+    for (final dir in [await _imageCacheDir(), await _videoCacheDir()]) {
+      if (dir.existsSync()) {
+        await for (final entity in dir.list(recursive: true, followLinks: false)) {
+          if (entity is File) {
+            total += await entity.length();
+          }
+        }
+      }
+    }
+    return total;
+  }
+
+  Future<void> clearCacheFiles() async {
+    for (final dir in [await _imageCacheDir(), await _videoCacheDir()]) {
+      if (dir.existsSync()) {
+        await dir.delete(recursive: true);
+        await dir.create(recursive: true);
+      }
+    }
+  }
+
+  /// 下载高清原图或视频并保存到手机相册（Pictures/门店素材 或 Movies/门店素材）
   Future<bool> downloadAndSave(MeituanImageItem item) async {
     if (item.status == MeituanDownloadStatus.downloading) return false;
 
     item.status = MeituanDownloadStatus.downloading;
     item.errorMessage = null;
+    item.usedCacheFallback = false;
     _notifyChanged();
 
     try {
+      if (item.isVideo) {
+        return await _downloadAndSaveVideo(item);
+      }
+
       Uint8List? bytes = await _fetchBytes(item.originalUrl);
       if (bytes == null || bytes.length < 256) {
         if (item.rawUrl != item.originalUrl) {
           bytes = await _fetchBytes(item.rawUrl);
         }
       }
+      // 原图拉取失败时自动回退抓包缓存
+      if ((bytes == null || bytes.length < 256) && item.cachePath != null) {
+        final cacheFile = File(item.cachePath!);
+        if (cacheFile.existsSync()) {
+          bytes = await cacheFile.readAsBytes();
+          item.usedCacheFallback = true;
+        }
+      }
 
       if (bytes == null || bytes.isEmpty) {
         item.status = MeituanDownloadStatus.failed;
-        item.errorMessage = '下载失败或返回为空';
+        item.errorMessage = '原图拉取失败，请检查网络后重试';
         _notifyChanged();
         return false;
       }
 
       final extAndMime = _detectImageFormat(bytes, item.originalUrl);
       final fileName = _buildFileName(item.originalUrl, extAndMime.$1);
-      final savedPath = await _saveBytes(bytes, fileName, extAndMime.$2);
+      final savedPath = await _saveImageBytes(bytes, fileName, extAndMime.$2);
 
       item.byteSize = bytes.length;
       item.savedPath = savedPath;
@@ -321,17 +571,54 @@ class MeituanImageCollector {
     }
   }
 
-  /// 批量下载全部未保存的原图
-  Future<(int success, int failed)> downloadAll({void Function(int done, int total)? onProgress}) async {
-    final targets = items.value.where((e) => e.status != MeituanDownloadStatus.saved).toList();
+  Future<bool> _downloadAndSaveVideo(MeituanImageItem item) async {
+    final bytes = await _fetchBytes(item.originalUrl, timeoutSec: 60);
+    if (bytes == null || bytes.length < 1024) {
+      item.status = MeituanDownloadStatus.failed;
+      item.errorMessage = '视频下载失败，请先停止抓包后重试';
+      _notifyChanged();
+      return false;
+    }
+
+    final dir = await _videoCacheDir();
+    final fileName = _buildFileName(item.originalUrl, 'mp4', prefix: 'video');
+    final tempFile = File('${dir.path}${Platform.pathSeparator}$fileName');
+    await tempFile.writeAsBytes(bytes, flush: true);
+
+    String savedPath;
+    if (Platform.isAndroid) {
+      final res = await _mediaChannel.invokeMethod<String>('saveVideo', {
+        'filePath': tempFile.path,
+        'fileName': fileName,
+        'mimeType': 'video/mp4',
+        'subDir': '门店素材',
+      });
+      savedPath = res ?? 'Movies/门店素材/$fileName';
+      unawaited(tempFile.delete().catchError((_) => tempFile));
+    } else {
+      savedPath = tempFile.path;
+    }
+
+    item.byteSize = bytes.length;
+    item.savedPath = savedPath;
+    item.status = MeituanDownloadStatus.saved;
+    _notifyChanged();
+    return true;
+  }
+
+  /// 批量下载指定列表中的素材（默认下载全部未保存的图片）
+  Future<(int success, int failed)> downloadBatch(
+    List<MeituanImageItem> targets, {
+    void Function(int done, int total)? onProgress,
+  }) async {
+    final pending = targets.where((e) => e.status != MeituanDownloadStatus.saved).toList();
     int success = 0;
     int failed = 0;
     int done = 0;
 
-    // 限制并发为 4，兼顾速度与稳定性
     const int concurrency = 4;
-    for (int i = 0; i < targets.length; i += concurrency) {
-      final batch = targets.skip(i).take(concurrency).toList();
+    for (int i = 0; i < pending.length; i += concurrency) {
+      final batch = pending.skip(i).take(concurrency).toList();
       final results = await Future.wait(batch.map((item) => downloadAndSave(item)));
       for (final ok in results) {
         if (ok) {
@@ -340,20 +627,19 @@ class MeituanImageCollector {
           failed++;
         }
         done++;
-        onProgress?.call(done, targets.length);
+        onProgress?.call(done, pending.length);
       }
     }
     return (success, failed);
   }
 
-  Future<Uint8List?> _fetchBytes(String url) async {
+  Future<Uint8List?> _fetchBytes(String url, {int timeoutSec = 25}) async {
     final uri = Uri.tryParse(url);
     if (uri == null) return null;
 
     final client = HttpClient();
     client.connectionTimeout = const Duration(seconds: 15);
     client.badCertificateCallback = (_, __, ___) => true;
-    // 直连图床下载，不走本机代理环路
     client.findProxy = (_) => 'DIRECT';
 
     try {
@@ -363,9 +649,9 @@ class MeituanImageCollector {
         'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
       );
       req.headers.set('Referer', 'https://www.meituan.com/');
-      req.headers.set('Accept', 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8');
+      req.headers.set('Accept', '*/*');
 
-      final resp = await req.close().timeout(const Duration(seconds: 25));
+      final resp = await req.close().timeout(Duration(seconds: timeoutSec));
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         return null;
       }
@@ -382,19 +668,19 @@ class MeituanImageCollector {
     }
   }
 
-  Future<String> _saveBytes(Uint8List bytes, String fileName, String mimeType) async {
+  Future<String> _saveImageBytes(Uint8List bytes, String fileName, String mimeType) async {
     if (Platform.isAndroid) {
       final result = await _mediaChannel.invokeMethod<String>('saveImage', {
         'bytes': bytes,
         'fileName': fileName,
         'mimeType': mimeType,
-        'subDir': 'MeituanOrig',
+        'subDir': '门店素材',
       });
-      return result ?? 'Pictures/MeituanOrig/$fileName';
+      return result ?? 'Pictures/门店素材/$fileName';
     }
 
     final dir = await getApplicationDocumentsDirectory();
-    final outDir = Directory('${dir.path}${Platform.pathSeparator}MeituanOrig');
+    final outDir = Directory('${dir.path}${Platform.pathSeparator}门店素材');
     if (!outDir.existsSync()) {
       outDir.createSync(recursive: true);
     }
@@ -403,21 +689,60 @@ class MeituanImageCollector {
     return file.path;
   }
 
+  Future<Directory> _imageCacheDir() async {
+    final base = await getApplicationDocumentsDirectory();
+    final dir = Directory('${base.path}${Platform.pathSeparator}material_cache${Platform.pathSeparator}images');
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    return dir;
+  }
+
+  Future<Directory> _videoCacheDir() async {
+    final base = await getApplicationDocumentsDirectory();
+    final dir = Directory('${base.path}${Platform.pathSeparator}material_cache${Platform.pathSeparator}videos');
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    return dir;
+  }
+
+  Future<File> _historyFile() async {
+    final base = await getApplicationDocumentsDirectory();
+    return File('${base.path}${Platform.pathSeparator}material_history.json');
+  }
+
+  Future<void> _loadHistory() async {
+    try {
+      final file = await _historyFile();
+      if (!file.existsSync()) return;
+      final raw = await file.readAsString();
+      if (raw.trim().isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        histories.value = decoded
+            .whereType<Map>()
+            .map((e) => MaterialHistorySession.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _persistHistory() async {
+    try {
+      final file = await _historyFile();
+      final payload = jsonEncode(histories.value.map((e) => e.toJson()).toList());
+      await file.writeAsString(payload, flush: true);
+    } catch (_) {}
+  }
+
   (String, String) _detectImageFormat(Uint8List bytes, String url) {
     if (bytes.length >= 4) {
-      // PNG: 89 50 4E 47
       if (bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47) {
         return ('png', 'image/png');
       }
-      // JPEG: FF D8 FF
       if (bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) {
         return ('jpg', 'image/jpeg');
       }
-      // GIF: 47 49 46 38
       if (bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x38) {
         return ('gif', 'image/gif');
       }
-      // WEBP: RIFF....WEBP
       if (bytes.length >= 12 &&
           bytes[0] == 0x52 &&
           bytes[1] == 0x49 &&
@@ -438,16 +763,16 @@ class MeituanImageCollector {
     return ('jpg', 'image/jpeg');
   }
 
-  String _buildFileName(String url, String ext) {
+  String _buildFileName(String url, String ext, {String prefix = 'mt'}) {
     final uri = Uri.tryParse(url);
     String base = uri != null && uri.pathSegments.isNotEmpty ? uri.pathSegments.last : 'img';
     base = base.replaceAll(RegExp(r'\.[^.]+$'), '');
     base = base.replaceAll(RegExp(r'[^a-zA-Z0-9_\-]'), '_');
-    if (base.length > 28) {
-      base = base.substring(0, 28);
+    if (base.length > 24) {
+      base = base.substring(0, 24);
     }
-    if (base.isEmpty) base = 'img';
+    if (base.isEmpty) base = 'item';
     final ts = DateTime.now().millisecondsSinceEpoch;
-    return 'mt_${ts}_$base.$ext';
+    return '${prefix}_${ts}_$base.$ext';
   }
 }

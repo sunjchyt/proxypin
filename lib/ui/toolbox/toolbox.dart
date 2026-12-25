@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:proxypin/l10n/app_localizations.dart';
-import 'package:proxypin/meituan/meituan_images_page.dart';
 import 'package:proxypin/network/bin/server.dart';
 import 'package:proxypin/ui/component/app_colors.dart';
 import 'package:proxypin/ui/component/multi_window.dart';
@@ -87,14 +86,6 @@ class _ToolboxState extends State<Toolbox> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               _group(localizations.request, [
-                  IconText(
-                    icon: Icons.photo_library_outlined,
-                    text: '美团原图',
-                    color: Colors.amber.shade700,
-                    tooltip: '美团装修原图提取',
-                    onTap: () => Navigator.of(context)
-                        .push(MaterialPageRoute(builder: (context) => const MeituanImagesPage())),
-                  ),
                   IconText(
                     icon: Icons.http,
                     text: "HTTP",
