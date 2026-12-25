@@ -21,6 +21,7 @@ jobs:
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.47.9'
           channel: 'stable'
           cache: true
 
@@ -34,7 +35,7 @@ jobs:
         run: flutter gen-l10n
 
       - name: Build Android Release APK (arm64-v8a)
-        run: flutter build apk --release --target-platform android-arm64 --android-skip-build-dependency-validation
+        run: flutter build apk --release --target-platform android-arm64
 
       - name: List generated APKs
         run: ls -lh build/app/outputs/flutter-apk/
