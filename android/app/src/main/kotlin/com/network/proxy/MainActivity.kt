@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import com.network.proxy.plugin.AppLifecyclePlugin
 import com.network.proxy.plugin.InstalledAppsPlugin
+import com.network.proxy.plugin.MediaSavePlugin
 import com.network.proxy.plugin.PictureInPicturePlugin
 import com.network.proxy.plugin.ProcessInfoPlugin
 import com.network.proxy.plugin.VpnServicePlugin
@@ -41,6 +42,7 @@ class MainActivity : FlutterActivity() {
         flutterEngine.plugins.add(lifecycleChannel)
         flutterEngine.plugins.add(InstalledAppsPlugin())
         flutterEngine.plugins.add(ProcessInfoPlugin())
+        MediaSavePlugin.register(flutterEngine, applicationContext)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

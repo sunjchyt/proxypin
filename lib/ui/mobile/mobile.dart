@@ -56,6 +56,8 @@ import 'package:proxypin/utils/listenable_list.dart';
 import 'package:proxypin/utils/navigator.dart';
 
 import '../app_update/app_update_repository.dart';
+import 'package:proxypin/meituan/meituan_image_collector.dart';
+import 'package:proxypin/meituan/meituan_images_page.dart';
 import 'package:proxypin/ui/component/multi_window.dart';
 import 'package:proxypin/ui/mobile/debug/breakpoint_executor.dart';
 
@@ -102,6 +104,7 @@ class MobileHomeState extends State<MobileHomePage> implements EventListener, Li
   void onRequest(Channel channel, HttpRequest request) {
     MobileApp.requestStateKey.currentState!.add(channel, request);
     PictureInPicture.addData(request.requestUrl);
+    MeituanImageCollector.instance.inspectRequest(request);
 
     //监控内存 到达阈值清理
     MemoryCleanupMonitor.onMonitor(onCleanup: () {
@@ -113,6 +116,7 @@ class MobileHomeState extends State<MobileHomePage> implements EventListener, Li
   void onResponse(ChannelContext channelContext, HttpResponse response) {
     MobileApp.requestStateKey.currentState!.addResponse(channelContext, response);
     NetworkTabController.current?.updateResponse(response);
+    MeituanImageCollector.instance.inspectResponse(response.request ?? channelContext.currentRequest, response);
   }
 
   @override
@@ -616,6 +620,19 @@ class _MobileAppBar extends StatelessWidget implements PreferredSizeWidget {
           onSearch: (val) => MobileApp.requestStateKey.currentState?.search(val),
         ),
         actions: [
+          ValueListenableBuilder<List<MeituanImageItem>>(
+            valueListenable: MeituanImageCollector.instance.items,
+            builder: (context, items, _) => IconButton(
+              tooltip: '美团装修原图',
+              icon: Badge(
+                isLabelVisible: items.isNotEmpty,
+                label: Text('${items.length > 99 ? '99+' : items.length}'),
+                child: const Icon(Icons.photo_library_outlined),
+              ),
+              onPressed: () => Navigator.of(context)
+                  .push(MaterialPageRoute(builder: (context) => const MeituanImagesPage())),
+            ),
+          ),
           IconButton(
               tooltip: localizations.clear,
               icon: const Icon(Icons.delete_outline),

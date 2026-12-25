@@ -17,6 +17,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:proxypin/l10n/app_localizations.dart';
+import 'package:proxypin/meituan/meituan_images_page.dart';
 import 'package:proxypin/network/bin/server.dart';
 import 'package:proxypin/network/components/host_filter.dart';
 import 'package:proxypin/network/components/manager/hosts_manager.dart';
@@ -98,6 +99,10 @@ class DrawerWidget extends StatelessWidget {
                   )
                 ])),
             // Favorites & History
+            ListTile(
+                leading: const Icon(Icons.photo_library_outlined),
+                title: const Text('美团装修原图'),
+                onTap: () => navigator(context, const MeituanImagesPage())),
             ListTile(
                 leading: const Icon(Icons.favorite),
                 title: Text(localizations.favorites),
