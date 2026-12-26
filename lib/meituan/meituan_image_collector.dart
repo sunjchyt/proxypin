@@ -438,6 +438,9 @@ class MeituanImageCollector {
       if (w == 0 && h >= 380 && h <= 520) return MeituanMediaKind.gallery;
       if (w >= 120 && w <= 260 && h == 0) return MeituanMediaKind.logo;
       if (w >= 700 && w <= 800 && h == 0) return MeituanMediaKind.poster;
+      if (w >= 680 && w <= 1100 && h == 0 && (rawLower.contains('?t=') || rawLower.contains('&t='))) {
+        return MeituanMediaKind.poster;
+      }
     }
     return MeituanMediaKind.other;
   }

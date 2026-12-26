@@ -623,6 +623,14 @@ class ProxyVpnService : VpnService(), ProtectSocket {
             Log.w("ProxyVpnService", "Skip IPv6 route: ${e.message}")
         }
 
+        // 指定 IPv4 DNS 走 VPN 隧道，便于在 ConnectionHandler 过滤 AAAA/HTTPS 记录强制回退 IPv4（适配鸿蒙 vpn-tun 不转发 IPv6 路由）
+        try {
+            build.addDnsServer("223.5.5.5")
+            build.addDnsServer("119.29.29.29")
+        } catch (e: Throwable) {
+            Log.w("ProxyVpnService", "Skip addDnsServer: ${e.message}")
+        }
+
         // 处理 proxyPassDomains 中的 CIDR 格式，添加到 excludeRoute
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && config.proxyPassDomains != null) {
             applyExcludeRoutes(build, config.proxyPassDomains)
