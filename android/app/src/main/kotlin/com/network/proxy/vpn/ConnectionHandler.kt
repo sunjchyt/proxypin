@@ -48,6 +48,11 @@ class ConnectionHandler(
     @Throws(IOException::class)
     fun handlePacket(stream: ByteBuffer) {
         stream.rewind()
+        if (stream.remaining() < 20) return
+        val ipVersion = (stream.get(0).toInt() ushr 4) and 0x0f
+        if (ipVersion == 6) {
+            return
+        }
 
         val ipHeader = IPPacketFactory.createIP4Header(stream)
 

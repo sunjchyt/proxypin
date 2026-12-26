@@ -50,8 +50,7 @@ extension MeituanMediaKindX on MeituanMediaKind {
       this == MeituanMediaKind.video ||
       this == MeituanMediaKind.gallery ||
       this == MeituanMediaKind.poster ||
-      this == MeituanMediaKind.logo ||
-      this == MeituanMediaKind.decorOther;
+      this == MeituanMediaKind.logo;
 }
 
 class MeituanImageItem {
@@ -181,6 +180,9 @@ class MeituanImageCollector {
     'img.meituan.com',
     'p0.meituan.com',
     'p1.meituan.com',
+    's3plus.meituan.net',
+    'vfile.meituan.net',
+    'vod.meituan.net',
     's3plus.sankuai.com',
     'wx.waimai.meituan.com',
     'wx-shangou.meituan.com',
@@ -188,6 +190,7 @@ class MeituanImageCollector {
     'i.waimai.meituan.com',
     'waimai.meituan.com',
     'wmapi.meituan.com',
+    'wmapi-mt.meituan.com',
     'apimeishi.meituan.com',
     '*.elemecdn.com',
   ];
@@ -237,6 +240,7 @@ class MeituanImageCollector {
   );
 
   static final RegExp _businessSizeReg = RegExp(r'/(\d{1,4})\.(\d{1,4})(?:\.\d{1,3})?/business/', caseSensitive: false);
+  static final RegExp _waimaipoiSizeReg = RegExp(r'/(\d{1,4})\.(\d{1,4})(?:\.\d{1,3})?/waimaipoi/', caseSensitive: false);
   static final RegExp _decorBucketReg = RegExp(r'(?:/business/|/waimaipoi/|/decorationfe/)', caseSensitive: false);
   static final RegExp _sizeSegmentReg = RegExp(r'/\d{1,4}\.\d{1,4}(?:\.\d{1,3})?/');
   static final RegExp _imageExtReg = RegExp(r'\.(jpg|jpeg|png|webp|gif|bmp|avif)(?:[@?|%].*)?$', caseSensitive: false);
@@ -402,6 +406,16 @@ class MeituanImageCollector {
       return MeituanMediaKind.video;
     }
     if (_skipBucketReg.hasMatch(rawLower)) return MeituanMediaKind.other;
+
+    // 门店LOGO 另一桶：/192.0.100/waimaipoi/xxx.png.webp（美团/外卖店铺头部 LOGO）
+    final poiSizeMatch = _waimaipoiSizeReg.firstMatch(rawLower);
+    if (poiSizeMatch != null) {
+      final w = int.tryParse(poiSizeMatch.group(1) ?? '') ?? 0;
+      final h = int.tryParse(poiSizeMatch.group(2) ?? '') ?? 0;
+      if (w >= 120 && w <= 260 && h == 0) return MeituanMediaKind.logo;
+      return MeituanMediaKind.other;
+    }
+
     if (!rawLower.contains('/business/')) return MeituanMediaKind.other;
 
     // 店招：@pad_750w 顶部横幅

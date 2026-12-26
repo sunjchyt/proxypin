@@ -615,6 +615,14 @@ class ProxyVpnService : VpnService(), ProtectSocket {
             .setSession(baseContext.applicationInfo.name)
             .setBlocking(true)
 
+        // 拦截 IPv6 流量强制 App 回退 IPv4（避免运营商双栈 2408:: 绕过抓包）
+        try {
+            build.addAddress("fd00:1:fd00:1:fd00:1:fd00:1", 128)
+            build.addRoute("::", 0)
+        } catch (e: Throwable) {
+            Log.w("ProxyVpnService", "Skip IPv6 route: ${e.message}")
+        }
+
         // 处理 proxyPassDomains 中的 CIDR 格式，添加到 excludeRoute
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && config.proxyPassDomains != null) {
             applyExcludeRoutes(build, config.proxyPassDomains)
