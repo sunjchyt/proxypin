@@ -13,11 +13,12 @@ import 'package:proxypin/network/http/http.dart' as pp_http;
 enum MeituanDownloadStatus { idle, downloading, saved, failed }
 
 enum MeituanMediaKind {
-  signboard, // 店招 (/754.0.100/business/)
+  signboard, // 店招 (/754.0.100/business/ 或 @pad_750w)
   video, // 店招/装修视频 (s3plus.../decorationvideo/)
   gallery, // 图片墙 (/0.441.100/business/)
   poster, // 海报 (/1084.0.100/business/)
   logo, // 门店LOGO (/192.0.100/business/)
+  decorOther, // 其他门店装修图 (/business/ /waimaipoi/ /decorationfe/)
   dish, // 菜品
   other, // 其他图片
 }
@@ -35,6 +36,8 @@ extension MeituanMediaKindX on MeituanMediaKind {
         return '海报';
       case MeituanMediaKind.logo:
         return 'LOGO';
+      case MeituanMediaKind.decorOther:
+        return '装修';
       case MeituanMediaKind.dish:
         return '菜品';
       case MeituanMediaKind.other:
@@ -47,7 +50,8 @@ extension MeituanMediaKindX on MeituanMediaKind {
       this == MeituanMediaKind.video ||
       this == MeituanMediaKind.gallery ||
       this == MeituanMediaKind.poster ||
-      this == MeituanMediaKind.logo;
+      this == MeituanMediaKind.logo ||
+      this == MeituanMediaKind.decorOther;
 }
 
 class MeituanImageItem {
@@ -227,8 +231,10 @@ class MeituanImageCollector {
     caseSensitive: false,
   );
 
-  static final RegExp _sizeSegmentReg = RegExp(r'/\d{2,4}\.\d{2,4}(?:\.\d{1,3})?/');
-  static final RegExp _imageExtReg = RegExp(r'\.(jpg|jpeg|png|webp|gif|bmp|avif)(?:[@?].*)?$', caseSensitive: false);
+  static final RegExp _businessSizeReg = RegExp(r'/(\d{1,4})\.(\d{1,4})(?:\.\d{1,3})?/business/', caseSensitive: false);
+  static final RegExp _decorBucketReg = RegExp(r'(?:/business/|/waimaipoi/|/decorationfe/)', caseSensitive: false);
+  static final RegExp _sizeSegmentReg = RegExp(r'/\d{1,4}\.\d{1,4}(?:\.\d{1,3})?/');
+  static final RegExp _imageExtReg = RegExp(r'\.(jpg|jpeg|png|webp|gif|bmp|avif)(?:[@?|%].*)?$', caseSensitive: false);
   static final RegExp _videoExtReg = RegExp(r'\.(mp4|mov)(?:[@?].*)?$', caseSensitive: false);
   static final RegExp _noiseKeywordReg = RegExp(
     r'(?:avatar|favicon|emoji|sticker|badge|icon[_/\-]|loading|placeholder|watermark_icon)',
@@ -302,33 +308,28 @@ class MeituanImageCollector {
       return url;
     }
 
-    // 1. 去掉美团/阿里云 CDN 的 @ 裁剪缩放参数，如 @750w_1l.webp / @100q / @!thumb
-    final atIdx = url.indexOf('@');
-    if (atIdx > 8) {
-      url = url.substring(0, atIdx);
+    // 1. 去掉美团/阿里云 CDN 的 @ / %40 / | 裁剪缩放参数，如 @750w_1l.webp / @pad_750w...
+    final hashIdx = url.indexOf('#');
+    if (hashIdx > 8) {
+      url = url.substring(0, hashIdx);
     }
-
-    // 2. 去掉 query 中的图片压缩/缩放参数
     final qIdx = url.indexOf('?');
     if (qIdx > 8) {
-      final query = url.substring(qIdx + 1).toLowerCase();
-      if (query.contains('imageview') ||
-          query.contains('x-oss-process') ||
-          query.contains('watermark') ||
-          query.contains('format=') ||
-          query.contains('width=') ||
-          query.contains('w=') ||
-          query.contains('quality=')) {
-        url = url.substring(0, qIdx);
+      url = url.substring(0, qIdx);
+    }
+    for (final marker in ['@', '%40', '|', '%7c', '%7C']) {
+      final idx = url.indexOf(marker);
+      if (idx > 8) {
+        url = url.substring(0, idx);
       }
     }
 
-    // 3. 去掉路径中的 /{w}.{h}/ 或 /{w}.{h}.{q}/ 动态缩略段
+    // 2. 去掉路径中的 /{w}.{h}/ 或 /{w}.{h}.{q}/ 动态缩略段（含 0.441.100 / 754.0.100 / 1084.0.100 / 192.0.100）
     url = url.replaceAll(_sizeSegmentReg, '/');
 
-    // 4. 还原强转后缀，如 .jpg.webp -> .jpg, .png.webp -> .png
+    // 3. 还原强转后缀，如 .jpg.webp -> .jpg, .png.webp -> .png
     url = url.replaceAllMapped(
-      RegExp(r'\.(jpg|jpeg|png|gif)\.webp$', caseSensitive: false),
+      RegExp(r'\.(jpg|jpeg|png|gif|bmp)\.webp$', caseSensitive: false),
       (m) => '.${m.group(1)}',
     );
 
@@ -367,6 +368,7 @@ class MeituanImageCollector {
       return false;
     }
 
+    if (_decorBucketReg.hasMatch(pathLower)) return true;
     if (_imageExtReg.hasMatch(url)) return true;
     final hostLower = uri.host.toLowerCase();
     if ((hostLower.startsWith('p0.') ||
@@ -387,13 +389,25 @@ class MeituanImageCollector {
     }
     // 1. 优先按美团 5 大装修路径精准匹配（用未去尺寸段的 rawUrl）
     if (_signboardPathReg.hasMatch(rawLower)) return MeituanMediaKind.signboard;
-    if (_posterPathReg.hasMatch(rawLower)) return MeituanMediaKind.poster;
+    if (_posterPathReg.hasMatch(rawLower)) {
+      if (rawLower.contains('pad_750w')) return MeituanMediaKind.signboard;
+      return MeituanMediaKind.poster;
+    }
     if (_galleryPathReg.hasMatch(rawLower)) return MeituanMediaKind.gallery;
     if (_logoPathReg.hasMatch(rawLower)) return MeituanMediaKind.logo;
 
-    // 2. 兼容 @pad_750w 店招/海报特征
+    // 2. 兼容 @pad_750w 店招/海报特征与其他机型/DPI 的 /w.h.q/business/ 尺寸段
     if (rawLower.contains('/business/') && rawLower.contains('pad_750w')) {
       return MeituanMediaKind.signboard;
+    }
+    final sizeMatch = _businessSizeReg.firstMatch(rawLower);
+    if (sizeMatch != null) {
+      final w = int.tryParse(sizeMatch.group(1) ?? '') ?? 0;
+      final h = int.tryParse(sizeMatch.group(2) ?? '') ?? 0;
+      if (w == 0 && h >= 300 && h <= 600) return MeituanMediaKind.gallery;
+      if (w >= 100 && w <= 320 && h == 0) return MeituanMediaKind.logo;
+      if (w >= 650 && w <= 900 && h == 0) return MeituanMediaKind.signboard;
+      if (w >= 950 && w <= 1500 && h == 0) return MeituanMediaKind.poster;
     }
 
     // 3. 按 JSON 接口字段名归类（当接口返回不带尺寸段的纯原图 /business/xxx.jpg 时生效）
@@ -419,7 +433,12 @@ class MeituanImageCollector {
       return MeituanMediaKind.dish;
     }
 
-    // 5. 其余归为其他（避免把活动广告图/杂图混进装修分类）
+    // 5. 其余 /business/、/waimaipoi/、/decorationfe/ 归入装修兜底（保证默认「装修」页不漏图）
+    if (_decorBucketReg.hasMatch(rawLower) || _decorBucketReg.hasMatch(originalUrl.toLowerCase())) {
+      return MeituanMediaKind.decorOther;
+    }
+
+    // 6. 其余归为其他（避免把活动广告图/杂图混进装修分类）
     return MeituanMediaKind.other;
   }
 
@@ -541,8 +560,10 @@ class MeituanImageCollector {
 
     final existing = _byOriginalUrl[originalUrl];
     if (existing != null) {
-      // 如果之前归类为「其他」，后来拿到了精准装修分类（店招/海报/图片墙/LOGO/视频），自动升级分类
-      if (!existing.kind.isCoreDecor && newKind.isCoreDecor) {
+      // 如果之前归类为「其他/装修兜底」，后来拿到了精准装修分类（店招/海报/图片墙/LOGO/视频），自动升级分类
+      final isSpecificDecor = newKind.isCoreDecor && newKind != MeituanMediaKind.decorOther;
+      final existingSpecificDecor = existing.kind.isCoreDecor && existing.kind != MeituanMediaKind.decorOther;
+      if ((!existing.kind.isCoreDecor && newKind.isCoreDecor) || (!existingSpecificDecor && isSpecificDecor)) {
         existing.kind = newKind;
         existing.rawUrl = rawUrl;
         _notifyChanged();

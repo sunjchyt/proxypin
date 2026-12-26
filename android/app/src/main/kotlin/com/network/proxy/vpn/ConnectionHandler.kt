@@ -70,6 +70,10 @@ class ConnectionHandler(
     @Throws(IOException::class)
     private fun handleUDPPacket(clientPacketData: ByteBuffer, ipHeader: IP4Header) {
         val udpHeader = UDPPacketFactory.createUDPHeader(clientPacketData)
+        // Drop QUIC/HTTP3 (UDP 443) so Meituan/Cronet falls back to TCP HTTPS and enters MITM capture.
+        if (udpHeader.destinationPort == 443) {
+            return
+        }
         var connection = manager.getConnection(
             Protocol.UDP,
             ipHeader.destinationIP, udpHeader.destinationPort,
