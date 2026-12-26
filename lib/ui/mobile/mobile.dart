@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_toastr/flutter_toastr.dart';
 import 'package:proxypin/meituan/meituan_image_collector.dart';
 import 'package:proxypin/meituan/meituan_images_page.dart';
+import 'package:proxypin/meituan/meituan_product_collector.dart';
+import 'package:proxypin/meituan/meituan_products_page.dart';
 import 'package:proxypin/native/vpn.dart';
 import 'package:proxypin/network/bin/configuration.dart';
 import 'package:proxypin/network/bin/listener.dart';
@@ -52,7 +54,9 @@ class MobileHomeState extends State<MobileHomePage> with WidgetsBindingObserver 
 
   @override
   void onResponse(ChannelContext channelContext, HttpResponse response) {
-    MeituanImageCollector.instance.inspectResponse(response.request ?? channelContext.currentRequest, response);
+    final req = response.request ?? channelContext.currentRequest;
+    MeituanImageCollector.instance.inspectResponse(req, response);
+    MeituanProductCollector.instance.inspectResponse(req, response);
   }
 
   @override
@@ -130,7 +134,12 @@ class MobileHomeState extends State<MobileHomePage> with WidgetsBindingObserver 
       MaterialCaptureTab(
         isCapturing: _isCapturing,
         onToggleCapture: _toggleCapture,
-        onGoCertTab: () => _selectIndex.value = 2,
+        onGoCertTab: () => _selectIndex.value = 3,
+      ),
+      MaterialProductsTab(
+        isCapturing: _isCapturing,
+        onToggleCapture: _toggleCapture,
+        onGoCertTab: () => _selectIndex.value = 3,
       ),
       const MaterialHistoryTab(),
       MaterialCertTab(proxyServer: proxyServer),
@@ -174,6 +183,11 @@ class MobileHomeState extends State<MobileHomePage> with WidgetsBindingObserver 
                       icon: Icon(Icons.photo_library_outlined, size: 22),
                       activeIcon: Icon(Icons.photo_library_rounded, size: 22),
                       label: '素材',
+                    ),
+                    BottomNavigationBarItem(
+                      icon: Icon(Icons.table_chart_outlined, size: 22),
+                      activeIcon: Icon(Icons.table_chart_rounded, size: 22),
+                      label: '商品',
                     ),
                     BottomNavigationBarItem(
                       icon: Icon(Icons.history_rounded, size: 22),

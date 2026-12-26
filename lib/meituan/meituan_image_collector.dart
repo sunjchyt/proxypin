@@ -174,7 +174,7 @@ class MeituanImageCollector {
   static const int _maxItems = 800;
   bool _initialized = false;
 
-  /// 防报错模式：仅解密素材 CDN + 微信美团外卖小程序装修接口，美团主 App 风控接口透传不报错
+  /// 防报错模式：解密素材 CDN + 美团外卖小程序/H5 门店商品与装修接口，登录/风控域名透传不报错
   static const List<String> mediaCdnWhitelistPatterns = [
     '*.meituan.net',
     '*.dpfile.com',
@@ -184,6 +184,11 @@ class MeituanImageCollector {
     's3plus.sankuai.com',
     'wx.waimai.meituan.com',
     'wx-shangou.meituan.com',
+    'wx-c.waimai.meituan.com',
+    'i.waimai.meituan.com',
+    'waimai.meituan.com',
+    'wmapi.meituan.com',
+    'apimeishi.meituan.com',
     '*.elemecdn.com',
   ];
 
@@ -440,6 +445,42 @@ class MeituanImageCollector {
 
     // 6. 其余归为其他（避免把活动广告图/杂图混进装修分类）
     return MeituanMediaKind.other;
+  }
+
+  /// 从商品接口 poi_info 回喂店招/LOGO/海报原图链接，避免漏掉装修图
+  void addHintUrl(String rawUrl, {required MeituanMediaKind kind}) {
+    final cleaned = _unescapeUrl(rawUrl.trim());
+    if (cleaned.isEmpty) return;
+    final isVideo = kind == MeituanMediaKind.video || _looksLikeVideoUrl(cleaned);
+    final resolvedKind = isVideo ? MeituanMediaKind.video : kind;
+    final originalUrl = normalizeOriginalUrl(cleaned);
+    if (originalUrl.isEmpty) return;
+    final existing = _byOriginalUrl[originalUrl];
+    if (existing != null) {
+      if (!existing.kind.isCoreDecor || existing.kind == MeituanMediaKind.decorOther) {
+        existing.kind = resolvedKind;
+        _notifyChanged();
+      }
+      return;
+    }
+    final uri = Uri.tryParse(originalUrl);
+    final item = MeituanImageItem(
+      id: '${DateTime.now().microsecondsSinceEpoch}_${_byOriginalUrl.length}',
+      rawUrl: cleaned,
+      originalUrl: originalUrl,
+      source: isVideo ? 'video' : 'api',
+      host: uri?.host ?? 'meituan',
+      kind: resolvedKind,
+      capturedAt: DateTime.now(),
+    );
+    _byOriginalUrl[originalUrl] = item;
+    final current = List<MeituanImageItem>.from(items.value);
+    current.insert(0, item);
+    if (current.length > _maxItems) {
+      final removed = current.removeLast();
+      _byOriginalUrl.remove(removed.originalUrl);
+    }
+    items.value = current;
   }
 
   /// 在 onRequest 时检查图片或视频请求

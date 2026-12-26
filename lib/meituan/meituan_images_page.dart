@@ -4,7 +4,9 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_toastr/flutter_toastr.dart';
+import 'package:proxypin/meituan/meituan_exporter.dart';
 import 'package:proxypin/meituan/meituan_image_collector.dart';
+import 'package:proxypin/meituan/meituan_products_page.dart';
 import 'package:proxypin/network/bin/server.dart';
 import 'package:proxypin/network/util/crts.dart';
 
@@ -97,6 +99,69 @@ class _MaterialCaptureTabState extends State<MaterialCaptureTab> {
       context,
       duration: FlutterToastr.lengthLong,
     );
+  }
+
+  Future<void> _exportZip(List<MeituanImageItem> targets) async {
+    if (targets.isEmpty) {
+      FlutterToastr.show('当前分类暂无素材可打包', context);
+      return;
+    }
+    final stageNotifier = ValueNotifier<String>('正在打包装修原图');
+    final progressNotifier = ValueNotifier<(int, int)>((0, targets.length));
+
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          title: const Text('打包原图 ZIP', style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600)),
+          content: ValueListenableBuilder<String>(
+            valueListenable: stageNotifier,
+            builder: (_, stage, __) => ValueListenableBuilder<(int, int)>(
+              valueListenable: progressNotifier,
+              builder: (_, prog, __) {
+                final ratio = prog.$2 > 0 ? (prog.$1 / prog.$2).clamp(0.0, 1.0) : null;
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    LinearProgressIndicator(value: ratio),
+                    const SizedBox(height: 10),
+                    Text('$stage (${prog.$1} / ${prog.$2})', style: const TextStyle(fontSize: 13)),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+
+    ExportResultFile? result;
+    Object? err;
+    try {
+      result = await MeituanExporter.exportDecorImagesZip(
+        items: targets,
+        onProgress: (stage, done, total) {
+          stageNotifier.value = stage;
+          progressNotifier.value = (done, total);
+        },
+      );
+    } catch (e) {
+      err = e;
+    } finally {
+      stageNotifier.dispose();
+      progressNotifier.dispose();
+      if (mounted) Navigator.of(context, rootNavigator: true).pop();
+    }
+
+    if (!mounted) return;
+    if (err != null || result == null) {
+      FlutterToastr.show('打包失败：${err ?? '未知错误'}', context);
+      return;
+    }
+    await showExportReadyDialog(context, result);
   }
 
   Future<void> _confirmClear() async {
@@ -217,15 +282,24 @@ class _MaterialCaptureTabState extends State<MaterialCaptureTab> {
                           ),
                         ),
                         const SizedBox(width: 6),
-                        if (!_multiSelect)
+                        if (!_multiSelect) ...[
+                          TextButton(
+                            onPressed: _batchSaving ? null : () => _exportZip(filtered),
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                              minimumSize: const Size(0, 32),
+                            ),
+                            child: const Text('打包ZIP'),
+                          ),
                           TextButton(
                             onPressed: _batchSaving ? null : () => _saveBatch(filtered),
                             style: TextButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(horizontal: 10),
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
                               minimumSize: const Size(0, 32),
                             ),
-                            child: Text(_batchSaving ? '$_batchDone/$_batchTotal' : '全部保存'),
+                            child: Text(_batchSaving ? '$_batchDone/$_batchTotal' : '存相册'),
                           ),
+                        ],
                         IconButton(
                           tooltip: '清空',
                           visualDensity: VisualDensity.compact,
@@ -1018,8 +1092,8 @@ class _MaterialCertTabState extends State<MaterialCertTab> {
                 ValueListenableBuilder<bool>(
                   valueListenable: collector.onlyMediaCdnSsl,
                   builder: (context, cdnOnly, _) => SwitchListTile(
-                    title: const Text('防报错模式（仅解密图片/视频域名）', style: TextStyle(fontSize: 14.5)),
-                    subtitle: const Text('推荐开启：美团业务接口透传，防止提示“好像出错，稍后重试”', style: TextStyle(fontSize: 12)),
+                    title: const Text('防报错模式（素材 + 外卖菜单白名单）', style: TextStyle(fontSize: 14.5)),
+                    subtitle: const Text('推荐开启：解密图片/视频 CDN 与美团外卖商品接口，登录风控接口透传防报错', style: TextStyle(fontSize: 12)),
                     value: cdnOnly,
                     onChanged: (val) {
                       collector.applySslCdnMode(widget.proxyServer.configuration, val);
