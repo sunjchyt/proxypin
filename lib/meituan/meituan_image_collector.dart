@@ -13,10 +13,10 @@ import 'package:proxypin/network/http/http.dart' as pp_http;
 enum MeituanDownloadStatus { idle, downloading, saved, failed }
 
 enum MeituanMediaKind {
-  signboard, // 店招 (/754.0.100/business/ 或 @pad_750w)
+  signboard, // 店招 (@pad_750w)
   video, // 店招/装修视频 (s3plus.../decorationvideo/)
   gallery, // 图片墙 (/0.441.100/business/)
-  poster, // 海报 (/1084.0.100/business/)
+  poster, // 海报 (/754.0.100/business/)
   logo, // 门店LOGO (/192.0.100/business/)
   decorOther, // 其他门店装修图 (/business/ /waimaipoi/ /decorationfe/)
   dish, // 菜品
@@ -387,63 +387,44 @@ class MeituanImageCollector {
     return false;
   }
 
+  // 点菜页之外的污染源：商家页环境/后厨图、菜品、评论、头像等一律不收
+  static final RegExp _skipBucketReg = RegExp(
+    r'/(?:imageenhance|wm-union-stall-bucket|wmproduct|xianfu|waimaiproduct|phfproductimage|phfproductpicture|wmcomment|avatar|travelcube|aichequan|waimaihosting|deal|ingee|codeman|openhfiveimages)/',
+    caseSensitive: false,
+  );
+
   MeituanMediaKind _classifyKind(String rawUrl, String originalUrl, {required bool isVideo, String? fieldHint}) {
     final rawLower = rawUrl.toLowerCase();
+    // 视频：只认真实 mp4/mov 或 video 流，.jpeg/.jpg 封面帧不算
     if (isVideo || _decorVideoPathReg.hasMatch(rawLower)) {
+      final path = (Uri.tryParse(rawUrl)?.path ?? rawLower).toLowerCase();
+      if (_imageExtReg.hasMatch(path)) return MeituanMediaKind.other;
       return MeituanMediaKind.video;
     }
-    // 1. 优先按美团 5 大装修路径精准匹配（用未去尺寸段的 rawUrl）
-    if (_signboardPathReg.hasMatch(rawLower)) return MeituanMediaKind.signboard;
-    if (_posterPathReg.hasMatch(rawLower)) {
-      if (rawLower.contains('pad_750w')) return MeituanMediaKind.signboard;
+    if (_skipBucketReg.hasMatch(rawLower)) return MeituanMediaKind.other;
+    if (!rawLower.contains('/business/')) return MeituanMediaKind.other;
+
+    // 店招：@pad_750w 顶部横幅
+    if (rawLower.contains('@pad_') || rawLower.contains('%40pad_')) return MeituanMediaKind.signboard;
+    // 图片墙：3 张独立竖卡 /0.441.100/business/
+    if (_galleryPathReg.hasMatch(rawLower)) return MeituanMediaKind.gallery;
+    // LOGO
+    if (_logoPathReg.hasMatch(rawLower)) return MeituanMediaKind.logo;
+    // 海报：轮播横幅 /754.0.100/business/
+    if (_signboardPathReg.hasMatch(rawLower)) return MeituanMediaKind.poster;
+    // /1084.0.100/business/ 仅带 ?t= 时视为点菜页海报（商家页环境图没有 t）
+    if (_posterPathReg.hasMatch(rawLower) && (rawLower.contains('?t=') || rawLower.contains('&t='))) {
       return MeituanMediaKind.poster;
     }
-    if (_galleryPathReg.hasMatch(rawLower)) return MeituanMediaKind.gallery;
-    if (_logoPathReg.hasMatch(rawLower)) return MeituanMediaKind.logo;
 
-    // 2. 兼容 @pad_750w 店招/海报特征与其他机型/DPI 的 /w.h.q/business/ 尺寸段
-    if (rawLower.contains('/business/') && rawLower.contains('pad_750w')) {
-      return MeituanMediaKind.signboard;
-    }
     final sizeMatch = _businessSizeReg.firstMatch(rawLower);
     if (sizeMatch != null) {
       final w = int.tryParse(sizeMatch.group(1) ?? '') ?? 0;
       final h = int.tryParse(sizeMatch.group(2) ?? '') ?? 0;
-      if (w == 0 && h >= 300 && h <= 600) return MeituanMediaKind.gallery;
-      if (w >= 100 && w <= 320 && h == 0) return MeituanMediaKind.logo;
-      if (w >= 650 && w <= 900 && h == 0) return MeituanMediaKind.signboard;
-      if (w >= 950 && w <= 1500 && h == 0) return MeituanMediaKind.poster;
+      if (w == 0 && h >= 380 && h <= 520) return MeituanMediaKind.gallery;
+      if (w >= 120 && w <= 260 && h == 0) return MeituanMediaKind.logo;
+      if (w >= 700 && w <= 800 && h == 0) return MeituanMediaKind.poster;
     }
-
-    // 3. 按 JSON 接口字段名归类（当接口返回不带尺寸段的纯原图 /business/xxx.jpg 时生效）
-    if (fieldHint != null && fieldHint.isNotEmpty) {
-      final f = fieldHint.toLowerCase();
-      if (f.contains('video')) return MeituanMediaKind.video;
-      if (f.contains('logo') || f == 'pic_url' || f == 'poi_pic' || f.contains('head_pic') || f.contains('brand_pic')) {
-        return MeituanMediaKind.logo;
-      }
-      if (f.contains('poster') || f.contains('banner') || f.contains('advert')) {
-        return MeituanMediaKind.poster;
-      }
-      if (f.contains('wall') || f.contains('gallery') || f.contains('env') || f.contains('album') || f.contains('story')) {
-        return MeituanMediaKind.gallery;
-      }
-      if (f.contains('back_pic') || f.contains('sign') || f.contains('header') || f.contains('top_pic') || f.contains('decor') || f.contains('shop_pic')) {
-        return MeituanMediaKind.signboard;
-      }
-    }
-
-    // 4. 菜品图
-    if (_dishPathReg.hasMatch(rawLower) || _dishPathReg.hasMatch(originalUrl)) {
-      return MeituanMediaKind.dish;
-    }
-
-    // 5. 其余 /business/、/waimaipoi/、/decorationfe/ 归入装修兜底（保证默认「装修」页不漏图）
-    if (_decorBucketReg.hasMatch(rawLower) || _decorBucketReg.hasMatch(originalUrl.toLowerCase())) {
-      return MeituanMediaKind.decorOther;
-    }
-
-    // 6. 其余归为其他（避免把活动广告图/杂图混进装修分类）
     return MeituanMediaKind.other;
   }
 
