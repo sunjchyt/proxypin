@@ -25,12 +25,12 @@ class MaterialCaptureTab extends StatefulWidget {
   State<MaterialCaptureTab> createState() => _MaterialCaptureTabState();
 }
 
-enum _MediaFilter { all, decor, dish, video }
+enum _MediaFilter { decorAll, signboard, video, gallery, poster, logo, dish, all }
 
 class _MaterialCaptureTabState extends State<MaterialCaptureTab> {
   final MeituanImageCollector _collector = MeituanImageCollector.instance;
 
-  _MediaFilter _filter = _MediaFilter.all;
+  _MediaFilter _filter = _MediaFilter.decorAll;
   bool _multiSelect = false;
   final Set<String> _selectedIds = {};
   bool _batchSaving = false;
@@ -39,14 +39,22 @@ class _MaterialCaptureTabState extends State<MaterialCaptureTab> {
 
   List<MeituanImageItem> _applyFilter(List<MeituanImageItem> all) {
     switch (_filter) {
-      case _MediaFilter.all:
-        return all;
-      case _MediaFilter.decor:
-        return all.where((e) => e.kind == MeituanMediaKind.decor).toList();
-      case _MediaFilter.dish:
-        return all.where((e) => e.kind == MeituanMediaKind.dish).toList();
+      case _MediaFilter.decorAll:
+        return all.where((e) => e.kind.isCoreDecor).toList();
+      case _MediaFilter.signboard:
+        return all.where((e) => e.kind == MeituanMediaKind.signboard).toList();
       case _MediaFilter.video:
         return all.where((e) => e.kind == MeituanMediaKind.video).toList();
+      case _MediaFilter.gallery:
+        return all.where((e) => e.kind == MeituanMediaKind.gallery).toList();
+      case _MediaFilter.poster:
+        return all.where((e) => e.kind == MeituanMediaKind.poster).toList();
+      case _MediaFilter.logo:
+        return all.where((e) => e.kind == MeituanMediaKind.logo).toList();
+      case _MediaFilter.dish:
+        return all.where((e) => e.kind == MeituanMediaKind.dish).toList();
+      case _MediaFilter.all:
+        return all;
     }
   }
 
@@ -166,9 +174,13 @@ class _MaterialCaptureTabState extends State<MaterialCaptureTab> {
           }
 
           final filtered = _applyFilter(allItems);
-          final decorCount = allItems.where((e) => e.kind == MeituanMediaKind.decor).length;
-          final dishCount = allItems.where((e) => e.kind == MeituanMediaKind.dish).length;
+          final decorCount = allItems.where((e) => e.kind.isCoreDecor).length;
+          final signboardCount = allItems.where((e) => e.kind == MeituanMediaKind.signboard).length;
           final videoCount = allItems.where((e) => e.kind == MeituanMediaKind.video).length;
+          final galleryCount = allItems.where((e) => e.kind == MeituanMediaKind.gallery).length;
+          final posterCount = allItems.where((e) => e.kind == MeituanMediaKind.poster).length;
+          final logoCount = allItems.where((e) => e.kind == MeituanMediaKind.logo).length;
+          final dishCount = allItems.where((e) => e.kind == MeituanMediaKind.dish).length;
 
           return Column(
             children: [
@@ -185,15 +197,21 @@ class _MaterialCaptureTabState extends State<MaterialCaptureTab> {
                             scrollDirection: Axis.horizontal,
                             child: Row(
                               children: [
-                                _filterChip('全部 ${allItems.length}', _MediaFilter.all),
+                                _filterChip('装修 $decorCount', _MediaFilter.decorAll),
                                 const SizedBox(width: 6),
-                                _filterChip('装修 $decorCount', _MediaFilter.decor),
+                                _filterChip('店招 $signboardCount', _MediaFilter.signboard),
+                                const SizedBox(width: 6),
+                                _filterChip('海报 $posterCount', _MediaFilter.poster),
+                                const SizedBox(width: 6),
+                                _filterChip('图片墙 $galleryCount', _MediaFilter.gallery),
+                                const SizedBox(width: 6),
+                                _filterChip('LOGO $logoCount', _MediaFilter.logo),
+                                const SizedBox(width: 6),
+                                _filterChip('视频 $videoCount', _MediaFilter.video),
                                 const SizedBox(width: 6),
                                 _filterChip('菜品 $dishCount', _MediaFilter.dish),
-                                if (videoCount > 0) ...[
-                                  const SizedBox(width: 6),
-                                  _filterChip('视频 $videoCount', _MediaFilter.video),
-                                ],
+                                const SizedBox(width: 6),
+                                _filterChip('全部 ${allItems.length}', _MediaFilter.all),
                               ],
                             ),
                           ),
@@ -360,6 +378,24 @@ class _MaterialCaptureTabState extends State<MaterialCaptureTab> {
             else
               _MaterialImageThumb(item: item),
 
+            // 装修核心分类标签（店招/海报/图片墙/LOGO/视频）
+            if (item.kind.isCoreDecor)
+              Positioned(
+                left: 4,
+                bottom: 4,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: const Color(0xCC111827),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    item.kind.label,
+                    style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w500),
+                  ),
+                ),
+              ),
+
             // 已保存角标
             if (item.status == MeituanDownloadStatus.saved)
               Positioned(
@@ -430,8 +466,8 @@ class _MaterialCaptureTabState extends State<MaterialCaptureTab> {
               child: Text(
                 '1. 首次使用先去底部「证书」安装一次根证书\n'
                 '2. 点右上角「开始」开启获取\n'
-                '3. 打开美团 / 外卖进入目标门店，把装修和菜品上下滑一遍\n'
-                '4. 原图会自动收集到这里，长按可多选批量存相册',
+                '3. 推荐打开「微信 → 美团外卖小程序」进入目标门店（防 App 缓存，自动抓全套店招/海报/图片墙/LOGO/视频原图）\n'
+                '4. 若用美团 App，请清缓存或进未浏览过的新店，长按可多选批量存相册',
                 style: TextStyle(fontSize: 13, height: 1.7, color: theme.colorScheme.onSurfaceVariant),
               ),
             ),

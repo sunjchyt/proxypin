@@ -12,15 +12,51 @@ import 'package:proxypin/network/http/http.dart' as pp_http;
 
 enum MeituanDownloadStatus { idle, downloading, saved, failed }
 
-enum MeituanMediaKind { decor, dish, video }
+enum MeituanMediaKind {
+  signboard, // 店招 (/754.0.100/business/)
+  video, // 店招/装修视频 (s3plus.../decorationvideo/)
+  gallery, // 图片墙 (/0.441.100/business/)
+  poster, // 海报 (/1084.0.100/business/)
+  logo, // 门店LOGO (/192.0.100/business/)
+  dish, // 菜品
+  other, // 其他图片
+}
+
+extension MeituanMediaKindX on MeituanMediaKind {
+  String get label {
+    switch (this) {
+      case MeituanMediaKind.signboard:
+        return '店招';
+      case MeituanMediaKind.video:
+        return '视频';
+      case MeituanMediaKind.gallery:
+        return '图片墙';
+      case MeituanMediaKind.poster:
+        return '海报';
+      case MeituanMediaKind.logo:
+        return 'LOGO';
+      case MeituanMediaKind.dish:
+        return '菜品';
+      case MeituanMediaKind.other:
+        return '其他';
+    }
+  }
+
+  bool get isCoreDecor =>
+      this == MeituanMediaKind.signboard ||
+      this == MeituanMediaKind.video ||
+      this == MeituanMediaKind.gallery ||
+      this == MeituanMediaKind.poster ||
+      this == MeituanMediaKind.logo;
+}
 
 class MeituanImageItem {
   final String id;
-  final String rawUrl;
+  String rawUrl;
   final String originalUrl;
   final String source; // 'image' | 'api' | 'video'
   final String host;
-  final MeituanMediaKind kind;
+  MeituanMediaKind kind;
   final DateTime capturedAt;
 
   MeituanDownloadStatus status;
@@ -63,10 +99,10 @@ class MeituanImageItem {
       };
 
   factory MeituanImageItem.fromJson(Map<String, dynamic> json) {
-    final kindStr = (json['kind'] as String?) ?? 'decor';
+    final kindStr = (json['kind'] as String?) ?? 'other';
     final kind = MeituanMediaKind.values.firstWhere(
       (e) => e.name == kindStr,
-      orElse: () => MeituanMediaKind.decor,
+      orElse: () => kindStr == 'decor' ? MeituanMediaKind.signboard : MeituanMediaKind.other,
     );
     return MeituanImageItem(
       id: (json['id'] as String?) ?? '${DateTime.now().microsecondsSinceEpoch}',
@@ -134,13 +170,16 @@ class MeituanImageCollector {
   static const int _maxItems = 800;
   bool _initialized = false;
 
-  /// 防报错模式：仅对图片/视频 CDN 域名做 HTTPS 解密，美团主业务/风控接口透传不报错
+  /// 防报错模式：仅解密素材 CDN + 微信美团外卖小程序装修接口，美团主 App 风控接口透传不报错
   static const List<String> mediaCdnWhitelistPatterns = [
     '*.meituan.net',
     '*.dpfile.com',
     'img.meituan.com',
     'p0.meituan.com',
     'p1.meituan.com',
+    's3plus.sankuai.com',
+    'wx.waimai.meituan.com',
+    'wx-shangou.meituan.com',
     '*.elemecdn.com',
   ];
 
@@ -164,13 +203,27 @@ class MeituanImageCollector {
     'p1.meituan.com',
     'ms0.meituan.net',
     'vfile.meituan.net',
+    's3plus.sankuai.com',
     'meituan.net',
     'dpfile.com',
     'elemecdn.com',
   ];
 
   static final RegExp _urlInTextReg = RegExp(
-    r'''https?:\\?/\\?/[a-zA-Z0-9._\-]+(?:meituan\.net|dpfile\.com|sankuai\.com|meituan\.com|dianping\.com|elemecdn\.com)[^\s"'<>\\`\[\]{}()]+''',
+    r'''(?:https?:)?\\?/\\?/[a-zA-Z0-9._\-]+(?:meituan\.net|dpfile\.com|sankuai\.com|meituan\.com|dianping\.com|elemecdn\.com)[^\s"'<>\\`\[\]{}()]+''',
+    caseSensitive: false,
+  );
+
+  // 精准识别美团 5 大装修接口路径特征（必须在 normalizeOriginalUrl 去尺寸段之前匹配！）
+  static final RegExp _galleryPathReg = RegExp(r'/0\.441\.100/business/', caseSensitive: false);
+  static final RegExp _signboardPathReg = RegExp(r'/754\.0\.100/business/', caseSensitive: false);
+  static final RegExp _posterPathReg = RegExp(r'/1084\.0\.100/business/', caseSensitive: false);
+  static final RegExp _logoPathReg = RegExp(r'/192\.0\.100/business/', caseSensitive: false);
+  static final RegExp _decorVideoPathReg = RegExp(r'(?:/decorationvideo/|sucai_video)', caseSensitive: false);
+
+  // JSON 接口响应体中的装修字段语义提示
+  static final RegExp _jsonFieldUrlReg = RegExp(
+    r'"([a-zA-Z0-9_]+)"\s*:\s*"((?:https?:)?\\?/\\?/[a-zA-Z0-9._\-]+(?:meituan\.net|dpfile\.com|sankuai\.com|meituan\.com)[^"]+)"',
     caseSensitive: false,
   );
 
@@ -287,7 +340,7 @@ class MeituanImageCollector {
     if (uri == null || !uri.hasAuthority) return false;
     if (!_isMeituanHost(uri.host)) return false;
     final lower = url.toLowerCase();
-    return _videoExtReg.hasMatch(uri.path) || lower.contains('decorationvideo') || lower.contains('sucai_video');
+    return _videoExtReg.hasMatch(uri.path) || _decorVideoPathReg.hasMatch(lower);
   }
 
   bool _looksLikeImageUrl(String url) {
@@ -327,10 +380,47 @@ class MeituanImageCollector {
     return false;
   }
 
-  MeituanMediaKind _classifyKind(String url, {required bool isVideo}) {
-    if (isVideo) return MeituanMediaKind.video;
-    if (_dishPathReg.hasMatch(url)) return MeituanMediaKind.dish;
-    return MeituanMediaKind.decor;
+  MeituanMediaKind _classifyKind(String rawUrl, String originalUrl, {required bool isVideo, String? fieldHint}) {
+    final rawLower = rawUrl.toLowerCase();
+    if (isVideo || _decorVideoPathReg.hasMatch(rawLower)) {
+      return MeituanMediaKind.video;
+    }
+    // 1. 优先按美团 5 大装修路径精准匹配（用未去尺寸段的 rawUrl）
+    if (_signboardPathReg.hasMatch(rawLower)) return MeituanMediaKind.signboard;
+    if (_posterPathReg.hasMatch(rawLower)) return MeituanMediaKind.poster;
+    if (_galleryPathReg.hasMatch(rawLower)) return MeituanMediaKind.gallery;
+    if (_logoPathReg.hasMatch(rawLower)) return MeituanMediaKind.logo;
+
+    // 2. 兼容 @pad_750w 店招/海报特征
+    if (rawLower.contains('/business/') && rawLower.contains('pad_750w')) {
+      return MeituanMediaKind.signboard;
+    }
+
+    // 3. 按 JSON 接口字段名归类（当接口返回不带尺寸段的纯原图 /business/xxx.jpg 时生效）
+    if (fieldHint != null && fieldHint.isNotEmpty) {
+      final f = fieldHint.toLowerCase();
+      if (f.contains('video')) return MeituanMediaKind.video;
+      if (f.contains('logo') || f == 'pic_url' || f == 'poi_pic' || f.contains('head_pic') || f.contains('brand_pic')) {
+        return MeituanMediaKind.logo;
+      }
+      if (f.contains('poster') || f.contains('banner') || f.contains('advert')) {
+        return MeituanMediaKind.poster;
+      }
+      if (f.contains('wall') || f.contains('gallery') || f.contains('env') || f.contains('album') || f.contains('story')) {
+        return MeituanMediaKind.gallery;
+      }
+      if (f.contains('back_pic') || f.contains('sign') || f.contains('header') || f.contains('top_pic') || f.contains('decor') || f.contains('shop_pic')) {
+        return MeituanMediaKind.signboard;
+      }
+    }
+
+    // 4. 菜品图
+    if (_dishPathReg.hasMatch(rawLower) || _dishPathReg.hasMatch(originalUrl)) {
+      return MeituanMediaKind.dish;
+    }
+
+    // 5. 其余归为其他（避免把活动广告图/杂图混进装修分类）
+    return MeituanMediaKind.other;
   }
 
   /// 在 onRequest 时检查图片或视频请求
@@ -397,15 +487,30 @@ class MeituanImageCollector {
       if (bodyStr.isEmpty || bodyStr.length > 4 * 1024 * 1024) return;
       if (!bodyStr.contains('meituan.net') &&
           !bodyStr.contains('dpfile.com') &&
+          !bodyStr.contains('sankuai.com') &&
           !bodyStr.contains('elemecdn.com')) {
         return;
       }
 
+      // 1. 先按 JSON "fieldName": "url" 提取，保留字段语义（店招/海报/图片墙/LOGO/视频）
+      for (final m in _jsonFieldUrlReg.allMatches(bodyStr)) {
+        final field = m.group(1);
+        final raw = m.group(2);
+        if (raw == null || raw.isEmpty) continue;
+        final cleaned = _unescapeUrl(raw);
+        if (_looksLikeVideoUrl(cleaned)) {
+          _addCandidate(cleaned, source: 'video', isVideo: true, fieldHint: field);
+        } else if (_looksLikeImageUrl(cleaned)) {
+          _addCandidate(cleaned, source: 'api', isVideo: false, fieldHint: field);
+        }
+      }
+
+      // 2. 再全量扫描漏网的 URL
       final matches = _urlInTextReg.allMatches(bodyStr);
       for (final m in matches) {
         final raw = m.group(0);
         if (raw == null || raw.isEmpty) continue;
-        final cleaned = raw.replaceAll(r'\/', '/').replaceAll(r'\u002F', '/');
+        final cleaned = _unescapeUrl(raw);
         if (_looksLikeVideoUrl(cleaned)) {
           _addCandidate(cleaned, source: 'video', isVideo: true);
         } else if (_looksLikeImageUrl(cleaned)) {
@@ -415,10 +520,35 @@ class MeituanImageCollector {
     } catch (_) {}
   }
 
-  MeituanImageItem? _addCandidate(String rawUrl, {required String source, required bool isVideo}) {
+  String _unescapeUrl(String raw) {
+    String s = raw.replaceAll(r'\/', '/').replaceAll(r'\u002F', '/').replaceAll(r'\u0026', '&');
+    if (s.startsWith('//')) {
+      s = 'https:$s';
+    }
+    return s;
+  }
+
+  MeituanImageItem? _addCandidate(
+    String rawUrl, {
+    required String source,
+    required bool isVideo,
+    String? fieldHint,
+  }) {
     final originalUrl = normalizeOriginalUrl(rawUrl);
     if (originalUrl.isEmpty) return null;
-    if (_byOriginalUrl.containsKey(originalUrl)) return _byOriginalUrl[originalUrl];
+
+    final newKind = _classifyKind(rawUrl, originalUrl, isVideo: isVideo, fieldHint: fieldHint);
+
+    final existing = _byOriginalUrl[originalUrl];
+    if (existing != null) {
+      // 如果之前归类为「其他」，后来拿到了精准装修分类（店招/海报/图片墙/LOGO/视频），自动升级分类
+      if (!existing.kind.isCoreDecor && newKind.isCoreDecor) {
+        existing.kind = newKind;
+        existing.rawUrl = rawUrl;
+        _notifyChanged();
+      }
+      return existing;
+    }
 
     final uri = Uri.tryParse(originalUrl);
     final item = MeituanImageItem(
@@ -427,7 +557,7 @@ class MeituanImageCollector {
       originalUrl: originalUrl,
       source: source,
       host: uri?.host ?? 'meituan',
-      kind: _classifyKind(originalUrl, isVideo: isVideo),
+      kind: newKind,
       capturedAt: DateTime.now(),
     );
 
