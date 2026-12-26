@@ -173,7 +173,7 @@ class MeituanImageCollector {
   static const int _maxItems = 800;
   bool _initialized = false;
 
-  /// 防报错模式：解密素材 CDN + 美团外卖小程序/H5 门店商品与装修接口，登录/风控域名透传不报错
+  /// 防报错模式：仅解密素材 CDN 与微信小程序接口，美团/外卖主 App 业务域名全部透传，避免开 VPN 进不去店铺
   static const List<String> mediaCdnWhitelistPatterns = [
     '*.meituan.net',
     '*.dpfile.com',
@@ -186,12 +186,6 @@ class MeituanImageCollector {
     's3plus.sankuai.com',
     'wx.waimai.meituan.com',
     'wx-shangou.meituan.com',
-    'wx-c.waimai.meituan.com',
-    'i.waimai.meituan.com',
-    'waimai.meituan.com',
-    'wmapi.meituan.com',
-    'wmapi-mt.meituan.com',
-    'apimeishi.meituan.com',
     '*.elemecdn.com',
   ];
 

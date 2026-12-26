@@ -10,7 +10,6 @@ import com.network.proxy.vpn.transport.protocol.IP4Header
 import com.network.proxy.vpn.transport.protocol.IPPacketFactory
 import com.network.proxy.vpn.transport.protocol.TCPHeader
 import com.network.proxy.vpn.transport.protocol.TCPPacketFactory
-import com.network.proxy.vpn.transport.protocol.UDPHeader
 import com.network.proxy.vpn.transport.protocol.UDPPacketFactory
 import com.network.proxy.vpn.util.PacketUtil.getOutput
 import com.network.proxy.vpn.util.PacketUtil.intToIPAddress
@@ -49,12 +48,6 @@ class ConnectionHandler(
     @Throws(IOException::class)
     fun handlePacket(stream: ByteBuffer) {
         stream.rewind()
-        if (stream.remaining() < 20) return
-        val ipVersion = (stream.get(0).toInt() ushr 4) and 0x0f
-        if (ipVersion == 6) {
-            return
-        }
-
         val ipHeader = IPPacketFactory.createIP4Header(stream)
 
         if (ipHeader == null) {
@@ -78,10 +71,6 @@ class ConnectionHandler(
         val udpHeader = UDPPacketFactory.createUDPHeader(clientPacketData)
         // Drop QUIC/HTTP3 (UDP 443) so Meituan/Cronet falls back to TCP HTTPS and enters MITM capture.
         if (udpHeader.destinationPort == 443) {
-            return
-        }
-        // Return empty NOERROR for AAAA (28) / HTTPS (65) DNS queries so HarmonyOS/dual-stack apps use IPv4 through VPN.
-        if (udpHeader.destinationPort == 53 && maybeReplyEmptyForIpv6Dns(clientPacketData, ipHeader, udpHeader)) {
             return
         }
         var connection = manager.getConnection(
@@ -110,60 +99,6 @@ class ConnectionHandler(
             nioService.refreshSelect(connection)
         }
         manager.keepSessionAlive(connection)
-    }
-
-    private fun maybeReplyEmptyForIpv6Dns(
-        payload: ByteBuffer,
-        ipHeader: IP4Header,
-        udpHeader: UDPHeader
-    ): Boolean {
-        val pos = payload.position()
-        val limit = payload.limit()
-        if (limit - pos < 12) return false
-        val flags = ((payload.get(pos + 2).toInt() and 0xff) shl 8) or (payload.get(pos + 3).toInt() and 0xff)
-        if ((flags and 0x8000) != 0) return false
-        val qdCount = ((payload.get(pos + 4).toInt() and 0xff) shl 8) or (payload.get(pos + 5).toInt() and 0xff)
-        if (qdCount != 1) return false
-
-        var idx = pos + 12
-        var steps = 0
-        while (idx < limit && steps < 128) {
-            val labelLen = payload.get(idx).toInt() and 0xff
-            if (labelLen == 0) {
-                idx += 1
-                break
-            }
-            if ((labelLen and 0xC0) == 0xC0) {
-                idx += 2
-                break
-            }
-            idx += 1 + labelLen
-            steps++
-        }
-        if (idx + 4 > limit) return false
-        val qtype = ((payload.get(idx).toInt() and 0xff) shl 8) or (payload.get(idx + 1).toInt() and 0xff)
-        val qclass = ((payload.get(idx + 2).toInt() and 0xff) shl 8) or (payload.get(idx + 3).toInt() and 0xff)
-        if (qclass != 1 || (qtype != 28 && qtype != 65)) return false
-
-        val resp = ByteArray(idx + 4 - pos)
-        for (i in resp.indices) {
-            resp[i] = payload.get(pos + i)
-        }
-        // QR=1, keep Opcode & RD; RA=1, RCODE=0 (NOERROR); QD=1, AN=0, NS=0, AR=0
-        resp[2] = ((resp[2].toInt() and 0x79) or 0x80).toByte()
-        resp[3] = 0x80.toByte()
-        resp[4] = 0
-        resp[5] = 1
-        resp[6] = 0
-        resp[7] = 0
-        resp[8] = 0
-        resp[9] = 0
-        resp[10] = 0
-        resp[11] = 0
-
-        val packet = UDPPacketFactory.createResponsePacket(ipHeader, udpHeader, resp)
-        writer.write(packet)
-        return true
     }
 
     /**
