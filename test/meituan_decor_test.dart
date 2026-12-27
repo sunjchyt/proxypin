@@ -19,7 +19,35 @@ void main() {
     image('192.0.100/waimaipoi/e.png.webp');
     image('decorationvideo/f.mp4?ts=1');
     expect(kinds(), unorderedEquals([MeituanMediaKind.gallery, MeituanMediaKind.signboard,
-        MeituanMediaKind.poster, MeituanMediaKind.poster, MeituanMediaKind.logo, MeituanMediaKind.video]));
+        MeituanMediaKind.signboard, MeituanMediaKind.poster, MeituanMediaKind.logo, MeituanMediaKind.video]));
+  });
+
+  test('Exact mappings on both CDN hosts take priority even without a timestamp', () {
+    for (final host in ['p0.meituan.net','p1.meituan.net']) {
+      final cases = {
+        '754.0.100/business/cover.jpg.webp': MeituanMediaKind.signboard,
+        'business/cover.jpg@pad_750w_288h.webp': MeituanMediaKind.signboard,
+        'business/cover.jpg?format=pad_750w': MeituanMediaKind.signboard,
+        '1084.0.100/business/cover.jpg.webp': MeituanMediaKind.poster,
+        '0.441.100/business/cover.jpg.webp': MeituanMediaKind.gallery,
+        '192.0.100/business/cover.jpg.webp': MeituanMediaKind.logo,
+      };
+      for (final entry in cases.entries) {
+        final url = 'https://$host/${entry.key}';
+        expect(DecorRules.resolve(url, hint: MeituanMediaKind.poster, pixels: (240,330)).$1,entry.value, reason: url);
+        expect(MeituanImageCollector.normalizeOriginalUrl(url),'https://$host/business/cover.jpg');
+      }
+    }
+    expect(MeituanImageCollector.normalizeOriginalUrl('$root/0.441.100/business/animated.webp'), '$root/business/animated.webp');
+  });
+
+  test('Keep both complete signed video paths including non-mp4 URLs', () {
+    for (final url in ['https://s3plus.meituan.net/decorationvideo/one.mp4?ts=1&x=abc',
+        'https://s3plus.sankuai.com/sucai_video/two?ts=2&x=abc']) {
+      collector.inspectRequest(http.HttpRequest(http.HttpMethod.get, url));
+      expect(collector.items.value.first.kind, MeituanMediaKind.video);
+      expect(collector.items.value.first.originalUrl, url);
+    }
   });
 
   test('Nested modules, camelCase, arrays, encoded JSON and original-size URLs', () {
@@ -71,9 +99,9 @@ void main() {
   });
 
   test('Prefer semantic evidence over earlier CDN guesses, keep manual corrections', () async {
-    image('754.0.100/business/item.png.webp');
+    image('1084.0.85/business/item.png.webp');
     expect(kinds().single,MeituanMediaKind.poster);
-    image('business/item.png@pad_750w');
+    image('business/item.png@pad_720w');
     expect(kinds().single,MeituanMediaKind.signboard);
     collector.inspectText(jsonEncode({'pictureWall': ['$root/business/item.png']}));
     expect(kinds().single,MeituanMediaKind.gallery);

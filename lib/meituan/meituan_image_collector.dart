@@ -15,10 +15,10 @@ part 'decor_rules.dart';
 enum MeituanDownloadStatus { idle, downloading, saved, failed }
 
 enum MeituanMediaKind {
-  signboard, // 店招 (@pad_750w)
+  signboard, // 店招 (/754.0.100/business/ 或 pad_750w)
   video, // 店招/装修视频 (s3plus.../decorationvideo/)
   gallery, // 图片墙 (/0.441.100/business/)
-  poster, // 海报 (/754.0.100/business/)
+  poster, // 海报 (/1084.0.100/business/)
   logo, // 门店LOGO (/192.0.100/business/)
   decorOther, // 其他门店装修图 (/business/ /waimaipoi/ /decorationfe/)
   dish, // 菜品
@@ -293,14 +293,11 @@ class MeituanImageCollector {
     if (url.startsWith('//')) {
       url = 'https:$url';
     }
+    // Preserve the entire direct video URL, including protocol and query.
+    final path = Uri.tryParse(url)?.path ?? url;
+    if (_videoExtReg.hasMatch(path) || _decorVideoPathReg.hasMatch(path)) return url;
     if (url.startsWith('http://')) {
       url = 'https://${url.substring(7)}';
-    }
-
-    // 视频链接保留 query（很多视频带签名 token）
-    final lower = url.toLowerCase();
-    if (lower.contains('.mp4') || lower.contains('decorationvideo')) {
-      return url;
     }
 
     // 1. 去掉美团/阿里云 CDN 的 @ / %40 / | 裁剪缩放参数，如 @750w_1l.webp / @pad_750w...
