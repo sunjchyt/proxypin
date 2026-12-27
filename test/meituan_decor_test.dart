@@ -1,0 +1,103 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:proxypin/meituan/meituan_image_collector.dart';
+import 'package:proxypin/network/http/http.dart' as http;
+
+void main() {
+  const root = 'https://p1.meituan.net';
+  final collector = MeituanImageCollector.instance;
+  void image(String path) => collector.inspectRequest(http.HttpRequest(http.HttpMethod.get, '$root/$path'));
+  List<MeituanMediaKind> kinds() => collector.items.value.map((e) => e.kind).toList();
+  setUp(collector.clear);
+
+  test('Point-of-sale gallery, header and carousel plus logo and video', () {
+    image('0.441.100/business/a.webp');
+    image('business/b.png%40pad_750w_288h.webp');
+    image('754.0.100/business/c.jpg');
+    image('1084.0.100/business/d.jpg');
+    image('192.0.100/waimaipoi/e.png.webp');
+    image('decorationvideo/f.mp4?ts=1');
+    expect(kinds(), unorderedEquals([MeituanMediaKind.gallery, MeituanMediaKind.signboard,
+        MeituanMediaKind.poster, MeituanMediaKind.poster, MeituanMediaKind.logo, MeituanMediaKind.video]));
+  });
+
+  test('Nested modules, camelCase, arrays, encoded JSON and original-size URLs', () {
+    collector.inspectText(jsonEncode({'data': {'poi_info': {
+      'image_wall': [{'pic_url':'$root/business/one.webp'}, {'url':'//p1.meituan.net/business/two.jpg'}, '$root/business/three.gif'],
+      'poiBackPicUrl': '$root/decorationfe/header.png',
+      'modules': [jsonEncode({'module_type': 'poster', 'list': [{'imageUrl': '$root/business/banner.png'}]})],
+      'pic_url': '$root/waimaipoi/brand.png',
+    }}}));
+    expect(kinds().where((k) => k == MeituanMediaKind.gallery).length, 3);
+    expect(kinds(), containsAll([MeituanMediaKind.signboard, MeituanMediaKind.poster, MeituanMediaKind.logo]));
+    expect(kinds().length, 6);
+  });
+
+  test('Sized shared media, encoded transformations and two-dimensional thumbnails', () {
+    image('0.441.95/ingee/a.jpg');
+    image('240.330.80/decorationfe/b.webp');
+    image('waimaihosting/c.jpg@720w_240h');
+    image('1084.0.100/dpmobile/d.webp');
+    expect(kinds(), unorderedEquals([MeituanMediaKind.gallery, MeituanMediaKind.gallery,
+        MeituanMediaKind.signboard, MeituanMediaKind.poster]));
+  });
+
+  test('Animated WebP VP8X dimensions rescue an unsized gallery response', () {
+    final bytes = List<int>.filled(30, 0);
+    bytes.setRange(0,4,ascii.encode('RIFF'));
+    bytes.setRange(8,16,ascii.encode('WEBPVP8X'));
+    bytes[20] = 2;
+    bytes[24] = 239;
+    bytes[27] = 73;
+    bytes[28] = 1;
+    expect(DecorRules.dimensions(bytes), (240,330));
+    image('business/animated.webp');
+    expect(kinds().single, MeituanMediaKind.decorOther);
+    final req = http.HttpRequest(http.HttpMethod.get, '$root/business/animated.webp');
+    final response = http.HttpResponse(http.HttpStatus.ok)..body = bytes;
+    collector.inspectResponse(req, response);
+    expect(kinds().single, MeituanMediaKind.gallery);
+    expect(collector.imageResponses.value, 1);
+  });
+
+  test('PNG, JPEG, GIF headers and malformed packets', () {
+    expect(DecorRules.dimensions([137,80,78,71,...List<int>.filled(12,0),0,0,2,238,0,0,1,32]), (750,288));
+    expect(DecorRules.dimensions([255,216,255,192,0,8,8,1,74,0,240,0]), (240,330));
+    expect(DecorRules.dimensions([71,73,70,56,57,97,240,0,74,1,0,0]), (240,330));
+    expect(DecorRules.dimensions([255,216,255,192,255,255,8,1,74,0,240,0]), isNull);
+    expect(DecorRules.resolve('$root/business/x.png',pixels:(750,288)).$1, MeituanMediaKind.signboard);
+    expect(DecorRules.resolve('$root/business/y.png',pixels:(1084,542)).$1, MeituanMediaKind.poster);
+  });
+
+  test('Prefer semantic evidence over earlier CDN guesses, keep manual corrections', () async {
+    image('754.0.100/business/item.png.webp');
+    expect(kinds().single,MeituanMediaKind.poster);
+    image('business/item.png@pad_750w');
+    expect(kinds().single,MeituanMediaKind.signboard);
+    collector.inspectText(jsonEncode({'pictureWall': ['$root/business/item.png']}));
+    expect(kinds().single,MeituanMediaKind.gallery);
+    await collector.setImageKind(collector.items.value.single, MeituanMediaKind.poster);
+    image('business/item.png@pad_750w');
+    expect(kinds().single,MeituanMediaKind.poster);
+  });
+
+  test('Product photos, comments, video covers and unrelated origins stay out', () {
+    image('0.441.100/wmproduct/dish.jpg');
+    image('754.0.100/wmcomment/review.webp');
+    image('decorationvideo/cover.jpg');
+    collector.inspectText(jsonEncode({'food_spus':[{'poster':'$root/wmproduct/a.png'}],
+      'image_wall':['https://p1.meituan.net.example.org/business/one.png','https://invalid.example/business/no.jpg']}));
+    expect(kinds().where((k) => k.isCoreDecor), isEmpty);
+  });
+
+  test('A large menu cannot evict the earlier storefront', () {
+    image('0.441.100/business/top.jpg');
+    for (var i=0; i<830; i++) { image('wmproduct/dish$i.png'); }
+    expect(kinds().length,800);
+    expect(kinds().where((k) => k.isCoreDecor).single,MeituanMediaKind.gallery);
+    collector.clear();
+    expect(kinds(),isEmpty);
+    expect(collector.imageResponses.value,0);
+  });
+}

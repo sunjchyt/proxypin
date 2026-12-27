@@ -34,15 +34,32 @@ jobs:
       - name: Generate l10n
         run: flutter gen-l10n
 
+      - name: Test storefront classification offline
+        run: flutter test --no-pub --reporter expanded test/meituan_decor_test.dart
+
       - name: Build Android Release APK (arm64-v8a)
         run: flutter build apk --release --target-platform android-arm64
 
-      - name: List generated APKs
-        run: ls -lh build/app/outputs/flutter-apk/
+      - name: Verify and package signed APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          apks=(build/app/outputs/flutter-apk/*.apk)
+          test "${#apks[@]}" -eq 1
+          mkdir -p dist
+          cp "${apks[0]}" dist/meituan-decor-1.4.3-arm64.apk
+          tools_dir="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          "$tools_dir/apksigner" verify --verbose dist/*.apk
+          "$tools_dir/aapt" dump badging dist/*.apk > apk-info.txt
+          grep -E "^(package:|native-code:|application-label:)" apk-info.txt
+          unzip -tq dist/*.apk
+          cd dist
+          sha256sum *.apk | tee SHA256SUMS.txt
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: proxypin-meituan-android-arm64
-          path: build/app/outputs/flutter-apk/*.apk
+          name: meituan-decor-1.4.3-arm64
+          path: dist/
+          if-no-files-found: error
           retention-days: 30

@@ -10,6 +10,8 @@ import 'package:proxypin/network/components/host_filter.dart';
 import 'package:proxypin/network/http/content_type.dart' as pp_ct;
 import 'package:proxypin/network/http/http.dart' as pp_http;
 
+part 'decor_rules.dart';
+
 enum MeituanDownloadStatus { idle, downloading, saved, failed }
 
 enum MeituanMediaKind {
@@ -37,7 +39,7 @@ extension MeituanMediaKindX on MeituanMediaKind {
       case MeituanMediaKind.logo:
         return 'LOGO';
       case MeituanMediaKind.decorOther:
-        return '装修';
+        return '待确认';
       case MeituanMediaKind.dish:
         return '菜品';
       case MeituanMediaKind.other:
@@ -170,6 +172,9 @@ class MeituanImageCollector {
   final ValueNotifier<bool> onlyMediaCdnSsl = ValueNotifier<bool>(true);
 
   final Map<String, MeituanImageItem> _byOriginalUrl = {};
+  final Map<String, int> _scores = {};
+  final ValueNotifier<int> imageResponses = ValueNotifier(0);
+  int _revision = 0;
   static const int _maxItems = 800;
   bool _initialized = false;
 
@@ -220,22 +225,9 @@ class MeituanImageCollector {
     caseSensitive: false,
   );
 
-  // 精准识别美团 5 大装修接口路径特征（必须在 normalizeOriginalUrl 去尺寸段之前匹配！）
-  static final RegExp _galleryPathReg = RegExp(r'/0\.441\.100/business/', caseSensitive: false);
-  static final RegExp _signboardPathReg = RegExp(r'/754\.0\.100/business/', caseSensitive: false);
-  static final RegExp _posterPathReg = RegExp(r'/1084\.0\.100/business/', caseSensitive: false);
-  static final RegExp _logoPathReg = RegExp(r'/192\.0\.100/business/', caseSensitive: false);
   static final RegExp _decorVideoPathReg = RegExp(r'(?:/decorationvideo/|sucai_video)', caseSensitive: false);
 
-  // JSON 接口响应体中的装修字段语义提示
-  static final RegExp _jsonFieldUrlReg = RegExp(
-    r'"([a-zA-Z0-9_]+)"\s*:\s*"((?:https?:)?\\?/\\?/[a-zA-Z0-9._\-]+(?:meituan\.net|dpfile\.com|sankuai\.com|meituan\.com)[^"]+)"',
-    caseSensitive: false,
-  );
-
-  static final RegExp _businessSizeReg = RegExp(r'/(\d{1,4})\.(\d{1,4})(?:\.\d{1,3})?/business/', caseSensitive: false);
-  static final RegExp _waimaipoiSizeReg = RegExp(r'/(\d{1,4})\.(\d{1,4})(?:\.\d{1,3})?/waimaipoi/', caseSensitive: false);
-  static final RegExp _decorBucketReg = RegExp(r'(?:/business/|/waimaipoi/|/decorationfe/)', caseSensitive: false);
+  static final RegExp _decorBucketReg = RegExp(r'/(?:business|waimaipoi|decorationfe|decoration|waimaihosting|wm-poi|wmshop|wmdecoration|poiimage)/', caseSensitive: false);
   static final RegExp _sizeSegmentReg = RegExp(r'/\d{1,4}\.\d{1,4}(?:\.\d{1,3})?/');
   static final RegExp _imageExtReg = RegExp(r'\.(jpg|jpeg|png|webp|gif|bmp|avif)(?:[@?|%].*)?$', caseSensitive: false);
   static final RegExp _videoExtReg = RegExp(r'\.(mp4|mov)(?:[@?].*)?$', caseSensitive: false);
@@ -350,7 +342,7 @@ class MeituanImageCollector {
   bool _looksLikeImageUrl(String url) {
     final uri = Uri.tryParse(url);
     if (uri == null || !uri.hasAuthority) return false;
-    if (!_isImageHost(uri.host)) return false;
+    if (!_isImageHost(uri.host) && !(_isMeituanHost(uri.host) && _decorBucketReg.hasMatch(uri.path))) return false;
 
     final pathLower = uri.path.toLowerCase();
     if (pathLower.isEmpty || pathLower == '/') return false;
@@ -385,94 +377,15 @@ class MeituanImageCollector {
     return false;
   }
 
-  // 点菜页之外的污染源：商家页环境/后厨图、菜品、评论、头像等一律不收
-  static final RegExp _skipBucketReg = RegExp(
-    r'/(?:imageenhance|wm-union-stall-bucket|wmproduct|xianfu|waimaiproduct|phfproductimage|phfproductpicture|wmcomment|avatar|travelcube|aichequan|waimaihosting|deal|ingee|codeman|openhfiveimages)/',
-    caseSensitive: false,
-  );
-
-  MeituanMediaKind _classifyKind(String rawUrl, String originalUrl, {required bool isVideo, String? fieldHint}) {
-    final rawLower = rawUrl.toLowerCase();
-    // 视频：只认真实 mp4/mov 或 video 流，.jpeg/.jpg 封面帧不算
-    if (isVideo || _decorVideoPathReg.hasMatch(rawLower)) {
-      final path = (Uri.tryParse(rawUrl)?.path ?? rawLower).toLowerCase();
-      if (_imageExtReg.hasMatch(path)) return MeituanMediaKind.other;
-      return MeituanMediaKind.video;
-    }
-    if (_skipBucketReg.hasMatch(rawLower)) return MeituanMediaKind.other;
-
-    // 门店LOGO 另一桶：/192.0.100/waimaipoi/xxx.png.webp（美团/外卖店铺头部 LOGO）
-    final poiSizeMatch = _waimaipoiSizeReg.firstMatch(rawLower);
-    if (poiSizeMatch != null) {
-      final w = int.tryParse(poiSizeMatch.group(1) ?? '') ?? 0;
-      final h = int.tryParse(poiSizeMatch.group(2) ?? '') ?? 0;
-      if (w >= 120 && w <= 260 && h == 0) return MeituanMediaKind.logo;
-      return MeituanMediaKind.other;
-    }
-
-    if (!rawLower.contains('/business/')) return MeituanMediaKind.other;
-
-    // 店招：@pad_750w 顶部横幅
-    if (rawLower.contains('@pad_') || rawLower.contains('%40pad_')) return MeituanMediaKind.signboard;
-    // 图片墙：3 张独立竖卡 /0.441.100/business/
-    if (_galleryPathReg.hasMatch(rawLower)) return MeituanMediaKind.gallery;
-    // LOGO
-    if (_logoPathReg.hasMatch(rawLower)) return MeituanMediaKind.logo;
-    // 海报：轮播横幅 /754.0.100/business/
-    if (_signboardPathReg.hasMatch(rawLower)) return MeituanMediaKind.poster;
-    // /1084.0.100/business/ 仅带 ?t= 时视为点菜页海报（商家页环境图没有 t）
-    if (_posterPathReg.hasMatch(rawLower) && (rawLower.contains('?t=') || rawLower.contains('&t='))) {
-      return MeituanMediaKind.poster;
-    }
-
-    final sizeMatch = _businessSizeReg.firstMatch(rawLower);
-    if (sizeMatch != null) {
-      final w = int.tryParse(sizeMatch.group(1) ?? '') ?? 0;
-      final h = int.tryParse(sizeMatch.group(2) ?? '') ?? 0;
-      if (w == 0 && h >= 380 && h <= 520) return MeituanMediaKind.gallery;
-      if (w >= 120 && w <= 260 && h == 0) return MeituanMediaKind.logo;
-      if (w >= 700 && w <= 800 && h == 0) return MeituanMediaKind.poster;
-      if (w >= 680 && w <= 1100 && h == 0 && (rawLower.contains('?t=') || rawLower.contains('&t='))) {
-        return MeituanMediaKind.poster;
-      }
-    }
-    return MeituanMediaKind.other;
-  }
-
-  /// 从商品接口 poi_info 回喂店招/LOGO/海报原图链接，避免漏掉装修图
+  /// Only accept shop media links, never general navigation URLs.
   void addHintUrl(String rawUrl, {required MeituanMediaKind kind}) {
-    final cleaned = _unescapeUrl(rawUrl.trim());
-    if (cleaned.isEmpty) return;
-    final isVideo = kind == MeituanMediaKind.video || _looksLikeVideoUrl(cleaned);
-    final resolvedKind = isVideo ? MeituanMediaKind.video : kind;
-    final originalUrl = normalizeOriginalUrl(cleaned);
-    if (originalUrl.isEmpty) return;
-    final existing = _byOriginalUrl[originalUrl];
-    if (existing != null) {
-      if (!existing.kind.isCoreDecor || existing.kind == MeituanMediaKind.decorOther) {
-        existing.kind = resolvedKind;
-        _notifyChanged();
-      }
-      return;
-    }
-    final uri = Uri.tryParse(originalUrl);
-    final item = MeituanImageItem(
-      id: '${DateTime.now().microsecondsSinceEpoch}_${_byOriginalUrl.length}',
-      rawUrl: cleaned,
-      originalUrl: originalUrl,
-      source: isVideo ? 'video' : 'api',
-      host: uri?.host ?? 'meituan',
-      kind: resolvedKind,
-      capturedAt: DateTime.now(),
-    );
-    _byOriginalUrl[originalUrl] = item;
-    final current = List<MeituanImageItem>.from(items.value);
-    current.insert(0, item);
-    if (current.length > _maxItems) {
-      final removed = current.removeLast();
-      _byOriginalUrl.remove(removed.originalUrl);
-    }
-    items.value = current;
+    final cleaned = DecorRules.clean(rawUrl);
+    final u = Uri.tryParse(cleaned);
+    if (!DecorRules.supported(u) || u == null) return;
+    if (!_looksLikeImageUrl(cleaned) && !_looksLikeVideoUrl(cleaned) &&
+        !_imageExtReg.hasMatch(u.path)) return;
+    final video = kind == MeituanMediaKind.video || _looksLikeVideoUrl(cleaned);
+    _addCandidate(cleaned, source: video ? 'video' : 'api', isVideo: video, hint: kind);
   }
 
   /// 在 onRequest 时检查图片或视频请求
@@ -504,20 +417,26 @@ class MeituanImageCollector {
         return;
       }
 
-      if (ct == pp_ct.ContentType.image) {
-        if (_looksLikeImageUrl(reqUrl)) {
-          final item = _addCandidate(reqUrl, source: 'image', isVideo: false);
-          if (item != null && response.body != null && response.body!.length >= 1024) {
-            unawaited(_saveResponseCache(item, Uint8List.fromList(response.body!)));
+      final body = response.body;
+      final pixels = body != null && (ct == pp_ct.ContentType.image || ct == pp_ct.ContentType.http)
+          ? DecorRules.dimensions(body) : null;
+      if (ct == pp_ct.ContentType.image || contentTypeHeader.startsWith('image/') || pixels != null) {
+        if (response.status.code < 200 || response.status.code >= 300) return;
+        imageResponses.value++;
+        if (_looksLikeImageUrl(reqUrl) || _decorBucketReg.hasMatch(uri.path)) {
+          final item = _addCandidate(reqUrl, source: 'image', isVideo: false, pixels: pixels);
+          if (item != null && body != null && body.length >= 128 && item.cachePath == null &&
+              response.status.code == 200 && body.length <= 24 * 1024 * 1024) {
+            unawaited(_saveResponseCache(item, Uint8List.fromList(body)));
           }
         }
         return;
       }
 
-      if (ct == pp_ct.ContentType.json ||
-          ct == pp_ct.ContentType.html ||
-          ct == pp_ct.ContentType.text ||
-          ct == pp_ct.ContentType.js) {
+      if (ct == pp_ct.ContentType.json || ct == pp_ct.ContentType.html ||
+          ct == pp_ct.ContentType.text || ct == pp_ct.ContentType.js ||
+          (ct == pp_ct.ContentType.http && body != null && body.isNotEmpty &&
+              (body.first == 123 || body.first == 91))) {
         unawaited(_extractFromBody(response));
       }
     } catch (_) {}
@@ -534,69 +453,46 @@ class MeituanImageCollector {
   }
 
   Future<void> _extractFromBody(pp_http.HttpResponse response) async {
+    final revision = _revision;
     try {
-      final bodyStr = await response.decodeBodyString();
-      if (bodyStr.isEmpty || bodyStr.length > 4 * 1024 * 1024) return;
-      if (!bodyStr.contains('meituan.net') &&
-          !bodyStr.contains('dpfile.com') &&
-          !bodyStr.contains('sankuai.com') &&
-          !bodyStr.contains('elemecdn.com')) {
-        return;
-      }
-
-      // 1. 先按 JSON "fieldName": "url" 提取，保留字段语义（店招/海报/图片墙/LOGO/视频）
-      for (final m in _jsonFieldUrlReg.allMatches(bodyStr)) {
-        final field = m.group(1);
-        final raw = m.group(2);
-        if (raw == null || raw.isEmpty) continue;
-        final cleaned = _unescapeUrl(raw);
-        if (_looksLikeVideoUrl(cleaned)) {
-          _addCandidate(cleaned, source: 'video', isVideo: true, fieldHint: field);
-        } else if (_looksLikeImageUrl(cleaned)) {
-          _addCandidate(cleaned, source: 'api', isVideo: false, fieldHint: field);
-        }
-      }
-
-      // 2. 再全量扫描漏网的 URL
-      final matches = _urlInTextReg.allMatches(bodyStr);
-      for (final m in matches) {
-        final raw = m.group(0);
-        if (raw == null || raw.isEmpty) continue;
-        final cleaned = _unescapeUrl(raw);
-        if (_looksLikeVideoUrl(cleaned)) {
-          _addCandidate(cleaned, source: 'video', isVideo: true);
-        } else if (_looksLikeImageUrl(cleaned)) {
-          _addCandidate(cleaned, source: 'api', isVideo: false);
-        }
-      }
-    } catch (_) {}
+      final text = await response.decodeBodyString();
+      if (revision == _revision) inspectText(text);
+    } catch (_) { /* A malformed response must not interrupt the next one. */ }
   }
 
-  String _unescapeUrl(String raw) {
-    String s = raw.replaceAll(r'\/', '/').replaceAll(r'\u002F', '/').replaceAll(r'\u0026', '&');
-    if (s.startsWith('//')) {
-      s = 'https:$s';
+  /// Parse only text already supplied by the existing listener.
+  void inspectText(String text) {
+    if (text.isEmpty || text.length > 4 * 1024 * 1024 ||
+        !_meituanDomains.any((d) => text.contains(d))) return;
+    DecorRules.visit(text, (url, kind) => addHintUrl(url, kind: kind));
+    final plain = text.replaceAll(r'\/', '/').replaceAll(r'\u002F', '/').replaceAll(r'\u002f', '/');
+    for (final m in _urlInTextReg.allMatches(plain).take(4500)) {
+      final raw = m.group(0);
+      if (raw == null || raw.length > 8192) continue;
+      final cleaned = DecorRules.clean(raw);
+      if (_looksLikeVideoUrl(cleaned)) {
+        _addCandidate(cleaned, source: 'video', isVideo: true);
+      } else if (_looksLikeImageUrl(cleaned)) {
+        _addCandidate(cleaned, source: 'api', isVideo: false);
+      }
     }
-    return s;
   }
 
   MeituanImageItem? _addCandidate(
     String rawUrl, {
     required String source,
     required bool isVideo,
-    String? fieldHint,
+    MeituanMediaKind? hint,
+    (int, int)? pixels,
   }) {
+    if (rawUrl.length > 8192 || !DecorRules.supported(Uri.tryParse(rawUrl))) return null;
     final originalUrl = normalizeOriginalUrl(rawUrl);
     if (originalUrl.isEmpty) return null;
-
-    final newKind = _classifyKind(rawUrl, originalUrl, isVideo: isVideo, fieldHint: fieldHint);
-
+    final (newKind, score) = DecorRules.resolve(rawUrl, hint: hint, video: isVideo, pixels: pixels);
     final existing = _byOriginalUrl[originalUrl];
     if (existing != null) {
-      // 如果之前归类为「其他/装修兜底」，后来拿到了精准装修分类（店招/海报/图片墙/LOGO/视频），自动升级分类
-      final isSpecificDecor = newKind.isCoreDecor && newKind != MeituanMediaKind.decorOther;
-      final existingSpecificDecor = existing.kind.isCoreDecor && existing.kind != MeituanMediaKind.decorOther;
-      if ((!existing.kind.isCoreDecor && newKind.isCoreDecor) || (!existingSpecificDecor && isSpecificDecor)) {
+      if (score > (_scores[originalUrl] ?? 0)) {
+        _scores[originalUrl] = score;
         existing.kind = newKind;
         existing.rawUrl = rawUrl;
         _notifyChanged();
@@ -604,6 +500,19 @@ class MeituanImageCollector {
       return existing;
     }
 
+    // Large menus must not evict the earlier storefront images.
+    final current = List<MeituanImageItem>.from(items.value);
+    if (current.length >= _maxItems) {
+      var index = current.lastIndexWhere((e) => !e.kind.isCoreDecor && e.kind != MeituanMediaKind.decorOther);
+      if (index < 0 && newKind != MeituanMediaKind.other) {
+        index = current.lastIndexWhere((e) => !e.kind.isCoreDecor);
+      }
+      if (index < 0 && !newKind.isCoreDecor) return null;
+      final removed = current.removeAt(index < 0 ? current.length - 1 : index);
+      _byOriginalUrl.remove(removed.originalUrl);
+      _scores.remove(removed.originalUrl);
+    }
+    _scores[originalUrl] = score;
     final uri = Uri.tryParse(originalUrl);
     final item = MeituanImageItem(
       id: '${DateTime.now().microsecondsSinceEpoch}_${_byOriginalUrl.length}',
@@ -616,18 +525,29 @@ class MeituanImageCollector {
     );
 
     _byOriginalUrl[originalUrl] = item;
-    final current = List<MeituanImageItem>.from(items.value);
     current.insert(0, item);
-    if (current.length > _maxItems) {
-      final removed = current.removeLast();
-      _byOriginalUrl.remove(removed.originalUrl);
-    }
     items.value = current;
     return item;
   }
 
+  Future<void> setImageKind(MeituanImageItem item, MeituanMediaKind kind) async {
+    if (item.isVideo || kind == MeituanMediaKind.video) return;
+    item.kind = kind;
+    if (identical(_byOriginalUrl[item.originalUrl], item)) {
+      _scores[item.originalUrl] = 200;
+      _notifyChanged();
+    }
+    if (histories.value.any((s) => s.items.contains(item))) {
+      histories.value = List<MaterialHistorySession>.from(histories.value);
+      await _persistHistory();
+    }
+  }
+
   void clear() {
+    _revision++;
     _byOriginalUrl.clear();
+    _scores.clear();
+    imageResponses.value = 0;
     items.value = [];
   }
 
@@ -904,6 +824,15 @@ class MeituanImageCollector {
             .whereType<Map>()
             .map((e) => MaterialHistorySession.fromJson(Map<String, dynamic>.from(e)))
             .toList();
+        for (final session in histories.value) {
+          for (final item in session.items) {
+            if (item.kind.isCoreDecor) continue;
+            try {
+              final result = DecorRules.resolve(item.rawUrl);
+              if (result.$2 > 0) item.kind = result.$1;
+            } catch (_) { /* Keep malformed legacy entries unchanged. */ }
+          }
+        }
       }
     } catch (_) {}
   }

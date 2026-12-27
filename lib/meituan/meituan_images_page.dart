@@ -27,7 +27,7 @@ class MaterialCaptureTab extends StatefulWidget {
   State<MaterialCaptureTab> createState() => _MaterialCaptureTabState();
 }
 
-enum _MediaFilter { decorAll, signboard, video, gallery, poster, logo, dish, all }
+enum _MediaFilter { decorAll, pending, signboard, video, gallery, poster, logo, dish, all }
 
 class _MaterialCaptureTabState extends State<MaterialCaptureTab> {
   final MeituanImageCollector _collector = MeituanImageCollector.instance;
@@ -43,6 +43,8 @@ class _MaterialCaptureTabState extends State<MaterialCaptureTab> {
     switch (_filter) {
       case _MediaFilter.decorAll:
         return all.where((e) => e.kind.isCoreDecor).toList();
+      case _MediaFilter.pending:
+        return all.where((e) => e.kind == MeituanMediaKind.decorOther).toList();
       case _MediaFilter.signboard:
         return all.where((e) => e.kind == MeituanMediaKind.signboard).toList();
       case _MediaFilter.video:
@@ -208,7 +210,7 @@ class _MaterialCaptureTabState extends State<MaterialCaptureTab> {
             ),
             const SizedBox(width: 8),
             Text(
-              running ? '正在获取素材' : '门店素材',
+              running ? '正在获取素材' : '门店素材 1.4.3',
               style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
             ),
           ],
@@ -240,6 +242,7 @@ class _MaterialCaptureTabState extends State<MaterialCaptureTab> {
 
           final filtered = _applyFilter(allItems);
           final decorCount = allItems.where((e) => e.kind.isCoreDecor).length;
+          final pendingCount = allItems.where((e) => e.kind == MeituanMediaKind.decorOther).length;
           final signboardCount = allItems.where((e) => e.kind == MeituanMediaKind.signboard).length;
           final videoCount = allItems.where((e) => e.kind == MeituanMediaKind.video).length;
           final galleryCount = allItems.where((e) => e.kind == MeituanMediaKind.gallery).length;
@@ -255,33 +258,32 @@ class _MaterialCaptureTabState extends State<MaterialCaptureTab> {
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
                 child: Column(
                   children: [
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Wrap(
+                        spacing: 5, runSpacing: 5,
+                        children: [
+                          _filterChip('装修 $decorCount', _MediaFilter.decorAll),
+                          _filterChip('图片墙 $galleryCount', _MediaFilter.gallery),
+                          _filterChip('店招 $signboardCount', _MediaFilter.signboard),
+                          _filterChip('海报 $posterCount', _MediaFilter.poster),
+                          _filterChip('LOGO $logoCount', _MediaFilter.logo),
+                          _filterChip('视频 $videoCount', _MediaFilter.video),
+                          _filterChip('待确认 $pendingCount', _MediaFilter.pending),
+                          if (dishCount > 0) _filterChip('菜品 $dishCount', _MediaFilter.dish),
+                          _filterChip('全部 ${allItems.length}', _MediaFilter.all),
+                        ],
+                      ),
+                    ),
                     Row(
                       children: [
                         Expanded(
-                          child: SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: Row(
-                              children: [
-                                _filterChip('装修 $decorCount', _MediaFilter.decorAll),
-                                const SizedBox(width: 6),
-                                _filterChip('店招 $signboardCount', _MediaFilter.signboard),
-                                const SizedBox(width: 6),
-                                _filterChip('海报 $posterCount', _MediaFilter.poster),
-                                const SizedBox(width: 6),
-                                _filterChip('图片墙 $galleryCount', _MediaFilter.gallery),
-                                const SizedBox(width: 6),
-                                _filterChip('LOGO $logoCount', _MediaFilter.logo),
-                                const SizedBox(width: 6),
-                                _filterChip('视频 $videoCount', _MediaFilter.video),
-                                const SizedBox(width: 6),
-                                _filterChip('菜品 $dishCount', _MediaFilter.dish),
-                                const SizedBox(width: 6),
-                                _filterChip('全部 ${allItems.length}', _MediaFilter.all),
-                              ],
-                            ),
+                          child: ValueListenableBuilder<int>(
+                            valueListenable: _collector.imageResponses,
+                            builder: (_, count, __) => Text('图片响应 $count 次',
+                                style: theme.textTheme.bodySmall, maxLines: 2),
                           ),
                         ),
-                        const SizedBox(width: 6),
                         if (!_multiSelect) ...[
                           TextButton(
                             onPressed: _batchSaving ? null : () => _exportZip(filtered),
@@ -361,7 +363,9 @@ class _MaterialCaptureTabState extends State<MaterialCaptureTab> {
                 child: filtered.isEmpty
                     ? Center(
                         child: Text(
-                          '该分类下暂无素材',
+                          pendingCount > 0 && _filter != _MediaFilter.pending
+                              ? '这一类还没有识别结果，点「待确认」可查看候选图'
+                              : '该分类下暂无素材',
                           style: TextStyle(color: theme.colorScheme.onSurfaceVariant, fontSize: 14),
                         ),
                       )
@@ -453,7 +457,7 @@ class _MaterialCaptureTabState extends State<MaterialCaptureTab> {
               _MaterialImageThumb(item: item),
 
             // 装修核心分类标签（店招/海报/图片墙/LOGO/视频）
-            if (item.kind.isCoreDecor)
+            if (item.kind.isCoreDecor || item.kind == MeituanMediaKind.decorOther)
               Positioned(
                 left: 4,
                 bottom: 4,
@@ -524,9 +528,12 @@ class _MaterialCaptureTabState extends State<MaterialCaptureTab> {
               color: running ? const Color(0xFF16A34A) : theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.5),
             ),
             const SizedBox(height: 14),
-            Text(
-              running ? '已开始获取，请打开美团进入门店' : '外卖门店高清原图获取',
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+            ValueListenableBuilder<int>(
+              valueListenable: _collector.imageResponses,
+              builder: (_, count, __) => Text(
+                running ? '图片响应 $count 次 · 暂无素材' : '外卖门店高清原图获取',
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+              ),
             ),
             const SizedBox(height: 12),
             Container(
@@ -538,10 +545,10 @@ class _MaterialCaptureTabState extends State<MaterialCaptureTab> {
                 border: Border.all(color: theme.dividerColor.withValues(alpha: 0.4)),
               ),
               child: Text(
-                '1. 首次使用先去底部「证书」安装一次根证书\n'
-                '2. 点右上角「开始」开启获取\n'
-                '3. 推荐打开「微信 → 美团外卖小程序」进入目标门店（防 App 缓存，自动抓全套店招/海报/图片墙/LOGO/视频原图）\n'
-                '4. 若用美团 App，请清缓存或进未浏览过的新店，长按可多选批量存相册',
+                '1. 点右上角「开始」，按系统提示确认。\n'
+                '2. 进入目标门店的点菜页，滑动图片墙和轮播海报。\n'
+                '3. 返回后查看图片响应次数和各类数量。响应为零时，软件暂未收到可识别的图片响应。\n'
+                '4. 未能确定类别的门店图收在「待确认」，可单独打包。长按图片可多选。',
                 style: TextStyle(fontSize: 13, height: 1.7, color: theme.colorScheme.onSurfaceVariant),
               ),
             ),
@@ -652,7 +659,23 @@ class _MaterialPreviewPageState extends State<_MaterialPreviewPage> {
       appBar: AppBar(
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
-        title: Text(item.isVideo ? '门店视频' : '原图预览', style: const TextStyle(fontSize: 16)),
+        title: Text(item.isVideo ? '门店视频' : '原图预览 · ${item.kind.label}', style: const TextStyle(fontSize: 16)),
+        actions: [
+          if (!item.isVideo)
+            PopupMenuButton<MeituanMediaKind>(
+              tooltip: '调整分类',
+              onSelected: (kind) async {
+                await MeituanImageCollector.instance.setImageKind(item, kind);
+                if (mounted) setState(() {});
+              },
+              itemBuilder: (_) => [
+                for (final kind in const [MeituanMediaKind.gallery, MeituanMediaKind.signboard,
+                    MeituanMediaKind.poster, MeituanMediaKind.logo, MeituanMediaKind.decorOther])
+                  PopupMenuItem(value: kind, child: Text(kind.label)),
+              ],
+              child: const Padding(padding: EdgeInsets.all(14), child: Text('调整分类')),
+            ),
+        ],
       ),
       body: Center(
         child: item.isVideo
