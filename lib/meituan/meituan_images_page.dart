@@ -210,7 +210,7 @@ class _MaterialCaptureTabState extends State<MaterialCaptureTab> {
             ),
             const SizedBox(width: 8),
             Text(
-              running ? '正在获取素材' : '门店素材 1.4.3',
+              running ? '正在获取素材' : '门店素材 1.4.4',
               style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
             ),
           ],
@@ -248,6 +248,12 @@ class _MaterialCaptureTabState extends State<MaterialCaptureTab> {
           final galleryCount = allItems.where((e) => e.kind == MeituanMediaKind.gallery).length;
           final posterCount = allItems.where((e) => e.kind == MeituanMediaKind.poster).length;
           final logoCount = allItems.where((e) => e.kind == MeituanMediaKind.logo).length;
+          final storefront = allItems.where((e) => e.rawUrl.contains('/business/')).toList();
+          final walls = storefront.where((e) => e.rawUrl.contains('/0.441.100/')).length;
+          final small = storefront.where((e) => e.rawUrl.contains('/754.0.100/')).length;
+          final large = storefront.where((e) => e.rawUrl.contains('/1084.0.100/')).length;
+          final pads = storefront.where((e) => DecorRules.paddedHeader(e.rawUrl)).length;
+          final cached = allItems.where((e) => e.kind.isCoreDecor && !e.isVideo && e.cachePath != null).length;
           final dishCount = allItems.where((e) => e.kind == MeituanMediaKind.dish).length;
 
           return Column(
@@ -274,6 +280,12 @@ class _MaterialCaptureTabState extends State<MaterialCaptureTab> {
                           _filterChip('全部 ${allItems.length}', _MediaFilter.all),
                         ],
                       ),
+                    ),
+                    const SizedBox(height: 6),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text('路径命中  441 · $walls   754 · $small   1084 · $large   pad · $pads    已缓存 $cached 张',
+                        style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
                     ),
                     Row(
                       children: [

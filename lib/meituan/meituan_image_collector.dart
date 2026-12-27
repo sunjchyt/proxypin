@@ -446,6 +446,10 @@ class MeituanImageCollector {
       final file = File('${dir.path}${Platform.pathSeparator}${item.id}.cache');
       await file.writeAsBytes(bytes, flush: false);
       item.cachePath = file.path;
+      if (identical(_byOriginalUrl[item.originalUrl], item) &&
+          (item.kind.isCoreDecor || item.kind == MeituanMediaKind.decorOther)) {
+        _notifyChanged();
+      }
     } catch (_) {}
   }
 
@@ -492,6 +496,7 @@ class MeituanImageCollector {
         _scores[originalUrl] = score;
         existing.kind = newKind;
         existing.rawUrl = rawUrl;
+        _resolveCarousel(existing, items.value);
         _notifyChanged();
       }
       return existing;
@@ -523,8 +528,28 @@ class MeituanImageCollector {
 
     _byOriginalUrl[originalUrl] = item;
     current.insert(0, item);
+    _resolveCarousel(item, current);
     items.value = current;
     return item;
+  }
+
+  // Some pages have one padded header and multiple timestamped 754 banners.
+  // Never group an isolated 754 URL, and only compare simultaneous arrivals.
+  void _resolveCarousel(MeituanImageItem changed, List<MeituanImageItem> current) {
+    if (!DecorRules.paddedHeader(changed.rawUrl) && !DecorRules.carouselCandidate(changed.rawUrl)) return;
+    final nearby = current.where((item) =>
+        item.capturedAt.difference(changed.capturedAt).abs() <= const Duration(seconds: 8) &&
+        (_scores[item.originalUrl] ?? 0) < 200).toList();
+    final headers = nearby.where((e) => DecorRules.paddedHeader(e.rawUrl)).toList();
+    if (headers.length != 1) return;
+    final slides = nearby.where((e) => DecorRules.carouselCandidate(e.rawUrl) &&
+        e.capturedAt.difference(headers.single.capturedAt).abs() <= const Duration(seconds: 8)).toList();
+    final assets = slides.map((e) => Uri.tryParse(e.originalUrl)?.path).whereType<String>().toSet();
+    if (assets.length < 2) return;
+    for (final item in slides) {
+      item.kind = MeituanMediaKind.poster;
+      _scores[item.originalUrl] = 130;
+    }
   }
 
   Future<void> setImageKind(MeituanImageItem item, MeituanMediaKind kind) async {

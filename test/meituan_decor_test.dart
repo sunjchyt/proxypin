@@ -119,6 +119,43 @@ void main() {
     expect(kinds().where((k) => k.isCoreDecor), isEmpty);
   });
 
+  test('Padded 1084 and 0.2448 are headers, never carousel posters', () {
+    for (final size in ['1084.0.100','0.2448.100']) {
+      final url = '$root/$size/business/header.png@pad_750w_578h_ff0011color@0_0_750_500a.webp';
+      expect(DecorRules.resolve(url).$1, MeituanMediaKind.signboard);
+      expect(MeituanImageCollector.normalizeOriginalUrl(url), '$root/business/header.png');
+    }
+    expect(DecorRules.resolve('$root/business/s.png', pixels: (692,390)).$1, MeituanMediaKind.signboard);
+    expect(DecorRules.resolve('$root/business/p.png', pixels: (750,250)).$1, MeituanMediaKind.poster);
+  });
+
+  test('One padded header, three cards and two carousel banners in either order', () {
+    final urls = [
+      for (int i=1; i<=3; i++) '0.441.100/business/wall$i.png.webp?t=$i',
+      '1084.0.100/business/sign.png@pad_750w_578h_ff0011color@0_0_750_500a.webp',
+      '754.0.100/business/banner_a.png.webp?t=101',
+      '754.0.100/business/banner_b.png.webp?t=102',
+    ];
+    for (final order in [urls,urls.reversed.toList(),[urls[4],urls[2],urls[3],urls[1],urls[5],urls[0]]]) {
+      collector.clear();
+      for (final s in order) { image(s); }
+      for (final s in order.reversed) { image(s); }
+      expect(kinds().where((k) => k == MeituanMediaKind.gallery).length,3);
+      expect(kinds().where((k) => k == MeituanMediaKind.signboard).length,1);
+      expect(kinds().where((k) => k == MeituanMediaKind.poster).length,2);
+      expect(kinds().length,6);
+      expect(collector.items.value.singleWhere((e) => e.kind == MeituanMediaKind.signboard).originalUrl,
+          '$root/business/sign.png');
+    }
+  });
+
+  test('A lone 754 and duplicate fetches do not create a carousel', () {
+    image('1084.0.100/business/sign.png@pad_750w_578h');
+    image('754.0.100/business/banner.png.webp?t=101');
+    image('754.0.100/business/banner.png.webp?t=102');
+    expect(kinds(),[MeituanMediaKind.signboard,MeituanMediaKind.signboard]);
+  });
+
   test('A large menu cannot evict the earlier storefront', () {
     image('0.441.100/business/top.jpg');
     for (var i=0; i<830; i++) { image('wmproduct/dish$i.png'); }

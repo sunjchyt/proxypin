@@ -126,9 +126,22 @@ abstract final class DecorRules {
     if (w < 150 || h < 90 || w > 10000 || h > 10000) return null;
     final ratio = w / h;
     if (h >= 210 && (ratio - 240 / 330).abs() <= 0.035) return MeituanMediaKind.gallery;
+    if ((w == 692 || w == 691) && h == 390) return MeituanMediaKind.signboard;
+    if (w == 750 && h == 250) return MeituanMediaKind.poster;
     if (w >= 480 && ratio >= 2.45 && ratio <= 3.35) return MeituanMediaKind.signboard;
     if (w >= 540 && ratio >= 1.65 && ratio <= 2.33) return MeituanMediaKind.poster;
     return null;
+  }
+
+  static bool paddedHeader(String url) {
+    final s = url.toLowerCase();
+    return s.contains('/business/') && s.contains('pad_750w');
+  }
+
+  static bool carouselCandidate(String url) {
+    final s = url.toLowerCase();
+    return s.contains('/754.0.100/business/') && !s.contains('pad_') &&
+        (s.contains('?t=') || s.contains('&t='));
   }
 
   /// Higher scores supersede weaker thumbnail guesses for the same original.
@@ -151,11 +164,12 @@ abstract final class DecorRules {
     if (u.host == 'p0.meituan.net' || u.host == 'p1.meituan.net') {
       if (path.contains('/0.441.100/business/')) return (MeituanMediaKind.gallery, 120);
       if (path.contains('/192.0.100/business/')) return (MeituanMediaKind.logo, 120);
+      // A padded header also occurs under the 1084 and 0.2448 routes.
+      if (path.contains('/business/') && markers.contains('pad_750w')) {
+        return (MeituanMediaKind.signboard, 125);
+      }
       if (path.contains('/754.0.100/business/')) return (MeituanMediaKind.signboard, 120);
       if (path.contains('/1084.0.100/business/')) return (MeituanMediaKind.poster, 120);
-      if (path.contains('/business/') && markers.contains('pad_750w')) {
-        return (MeituanMediaKind.signboard, 115);
-      }
     }
     if (hint != null && hint.isCoreDecor) return (hint, 100);
     if (!store && !shared) return other;
