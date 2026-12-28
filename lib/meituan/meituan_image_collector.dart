@@ -173,6 +173,7 @@ class MeituanImageCollector {
 
   final Map<String, MeituanImageItem> _byOriginalUrl = {};
   final Map<String, int> _scores = {};
+  final ValueNotifier<int> visibleRequests = ValueNotifier(0);
   final ValueNotifier<int> imageResponses = ValueNotifier(0);
   int _revision = 0;
   static const int _maxItems = 800;
@@ -245,10 +246,11 @@ class MeituanImageCollector {
     if (_initialized) return;
     _initialized = true;
 
-    // 默认启用 HTTPS 抓包与防报错 CDN 白名单
-    if (!configuration.enableSsl) {
-      configuration.enableSsl = true;
-    }
+    // Phone collector never terminates TLS. Only visible media routes are processed.
+    configuration.enableSsl = false;
+    configuration.enableSocks5 = false;
+    configuration.externalProxy = null;
+    configuration.remoteHost = null;
     applySslCdnMode(configuration, onlyMediaCdnSsl.value, flush: true);
     await _loadHistory();
   }
@@ -390,6 +392,7 @@ class MeituanImageCollector {
     try {
       final url = request.requestUrl;
       if (url.isEmpty) return;
+      if (_isMeituanHost(Uri.tryParse(url)?.host ?? '')) visibleRequests.value++;
       if (_looksLikeVideoUrl(url)) {
         _addCandidate(url, source: 'video', isVideo: true);
       } else if (_looksLikeImageUrl(url)) {
@@ -569,6 +572,7 @@ class MeituanImageCollector {
     _revision++;
     _byOriginalUrl.clear();
     _scores.clear();
+    visibleRequests.value = 0;
     imageResponses.value = 0;
     items.value = [];
   }
@@ -658,22 +662,8 @@ class MeituanImageCollector {
         return await _downloadAndSaveVideo(item);
       }
 
-      Uint8List? bytes = await _fetchBytes(item.originalUrl);
-      if (bytes == null || bytes.length < 256) {
-        if (item.rawUrl != item.originalUrl) {
-          bytes = await _fetchBytes(item.rawUrl);
-        }
-      }
-      // 原图拉取失败时自动回退抓包缓存
-      if ((bytes == null || bytes.length < 256) && item.cachePath != null) {
-        final cacheFile = File(item.cachePath!);
-        if (cacheFile.existsSync()) {
-          bytes = await cacheFile.readAsBytes();
-          item.usedCacheFallback = true;
-        }
-      }
-
-      if (bytes == null || bytes.isEmpty) {
+      final bytes = await fetchOriginal(item);
+      if (bytes == null) {
         item.status = MeituanDownloadStatus.failed;
         item.errorMessage = '原图拉取失败，请检查网络后重试';
         _notifyChanged();
@@ -698,7 +688,7 @@ class MeituanImageCollector {
   }
 
   Future<bool> _downloadAndSaveVideo(MeituanImageItem item) async {
-    final bytes = await _fetchBytes(item.originalUrl, timeoutSec: 60);
+    final bytes = await fetchOriginal(item);
     if (bytes == null || bytes.length < 1024) {
       item.status = MeituanDownloadStatus.failed;
       item.errorMessage = '视频下载失败，请先停止抓包后重试';
@@ -759,13 +749,30 @@ class MeituanImageCollector {
     return (success, failed);
   }
 
+  static bool validOriginal(Uint8List data, {required bool video}) {
+    if (video) {
+      return data.length >= 1024 && data[4] == 0x66 && data[5] == 0x74 &&
+          data[6] == 0x79 && data[7] == 0x70;
+    }
+    if (data.length < 128) return false;
+    final size = DecorRules.dimensions(data);
+    return size != null && size.$1 > 0 && size.$2 > 0;
+  }
+
+  /// A failed original must never silently become a preview or a CDN thumbnail.
+  Future<Uint8List?> fetchOriginal(MeituanImageItem item) async {
+    final uri = Uri.tryParse(item.originalUrl);
+    if (uri == null || !DecorRules.supported(uri)) return null;
+    final bytes = await _fetchBytes(uri.toString(), timeoutSec: item.isVideo ? 60 : 22);
+    return bytes != null && validOriginal(bytes, video: item.isVideo) ? bytes : null;
+  }
+
   Future<Uint8List?> _fetchBytes(String url, {int timeoutSec = 25}) async {
     final uri = Uri.tryParse(url);
     if (uri == null) return null;
 
     final client = HttpClient();
     client.connectionTimeout = const Duration(seconds: 15);
-    client.badCertificateCallback = (_, __, ___) => true;
     client.findProxy = (_) => 'DIRECT';
 
     try {
@@ -777,13 +784,15 @@ class MeituanImageCollector {
       req.headers.set('Referer', 'https://www.meituan.com/');
       req.headers.set('Accept', '*/*');
 
+      req.followRedirects = false;
       final resp = await req.close().timeout(Duration(seconds: timeoutSec));
-      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      if (resp.statusCode != 200) {
         return null;
       }
 
       final builder = BytesBuilder(copy: false);
       await for (final chunk in resp) {
+        if (builder.length + chunk.length > 96 * 1024 * 1024) return null;
         builder.add(chunk);
       }
       return builder.takeBytes();

@@ -64,7 +64,7 @@ android {
         applicationId "com.network.proxy"
         // CI uses an ephemeral debug signer. Keep existing installs and their history intact.
         if (!keystorePropertiesFile.exists() && System.getenv("GITHUB_ACTIONS") == "true") {
-            applicationIdSuffix ".decor144"
+            applicationIdSuffix ".decor145"
         }
         ndk { abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86_64' }
         // For more information, see: https://docs.flutter.dev/deployment/android#reviewing-the-gradle-build-configuration.

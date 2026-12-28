@@ -145,7 +145,7 @@ class ProxyServer {
     }
 
     //初始化证书
-    CertificateManager.initCAConfig();
+    if (!Platforms.isMobile() || configuration.enableSsl) CertificateManager.initCAConfig();
     ClientCertManager.preload();
     return server;
   }

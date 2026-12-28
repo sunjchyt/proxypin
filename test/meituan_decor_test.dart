@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -164,5 +165,24 @@ void main() {
     collector.clear();
     expect(kinds(),isEmpty);
     expect(collector.imageResponses.value,0);
+  });
+
+  test('Plain HTTP gallery URL yields unscaled HTTPS source and a readable request', () {
+    collector.inspectRequest(http.HttpRequest(http.HttpMethod.get,
+      'http://p0.meituan.net/0.441.100/business/wall-a.png.webp'));
+    expect(collector.visibleRequests.value, 1);
+    expect(collector.items.value.single.originalUrl, 'https://p0.meituan.net/business/wall-a.png');
+    collector.clear();
+    expect(collector.visibleRequests.value, 0);
+  });
+
+  test('Invalid bodies and HTML cannot be exported as original media', () {
+    final html = Uint8List.fromList(utf8.encode('<html>' * 200));
+    expect(MeituanImageCollector.validOriginal(html, video: false),isFalse);
+    expect(MeituanImageCollector.validOriginal(html, video: true),isFalse);
+    final png = Uint8List.fromList([137,80,78,71,...List<int>.filled(12,0),
+      0,0,0,240,0,0,1,74,...List<int>.filled(256,0)]);
+    expect(MeituanImageCollector.validOriginal(png, video: false),isTrue);
+    expect(MeituanImageCollector.validOriginal(png, video: true),isFalse);
   });
 }

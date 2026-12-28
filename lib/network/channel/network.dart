@@ -85,11 +85,14 @@ class Server extends Network {
   final List<Channel> _connections = [];
   Timer? _connectionCleanupTimer;
 
+  int acceptedCount = 0;
   Server(this.configuration, {this.listener});
 
   Future<ServerSocket> bind(int port) async {
-    serverSocket = await ServerSocket.bind(InternetAddress.anyIPv4, port);
+    serverSocket = await ServerSocket.bind(
+      Platform.isAndroid ? InternetAddress.loopbackIPv4 : InternetAddress.anyIPv4, port);
     serverSubscription = serverSocket.listen((socket) {
+      acceptedCount++;
       var channel = Channel(socket);
       _connections.add(channel);
 

@@ -7,8 +7,8 @@ import 'package:flutter_toastr/flutter_toastr.dart';
 import 'package:proxypin/meituan/meituan_exporter.dart';
 import 'package:proxypin/meituan/meituan_image_collector.dart';
 import 'package:proxypin/meituan/meituan_products_page.dart';
-import 'package:proxypin/network/bin/server.dart';
-import 'package:proxypin/network/util/crts.dart';
+
+
 
 /// 极简三页式「门店素材」主界面：素材 / 历史 / 证书
 class MaterialCaptureTab extends StatefulWidget {
@@ -210,7 +210,7 @@ class _MaterialCaptureTabState extends State<MaterialCaptureTab> {
             ),
             const SizedBox(width: 8),
             Text(
-              running ? '正在获取素材' : '门店素材 1.4.4',
+              running ? '等待门店素材' : '门店素材 1.4.5',
               style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
             ),
           ],
@@ -284,7 +284,7 @@ class _MaterialCaptureTabState extends State<MaterialCaptureTab> {
                     const SizedBox(height: 6),
                     Align(
                       alignment: Alignment.centerLeft,
-                      child: Text('路径命中  441 · $walls   754 · $small   1084 · $large   pad · $pads    已缓存 $cached 张',
+                      child: Text('路径命中  441 · $walls   754 · $small   1084 · $large   pad · $pads    预览 $cached 张',
                         style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
                     ),
                     Row(
@@ -557,10 +557,10 @@ class _MaterialCaptureTabState extends State<MaterialCaptureTab> {
                 border: Border.all(color: theme.dividerColor.withValues(alpha: 0.4)),
               ),
               child: Text(
-                '1. 点右上角「开始」，按系统提示确认。\n'
-                '2. 进入目标门店的点菜页，滑动图片墙和轮播海报。\n'
+                '1. 点「开始」自检，在「连接」确认有外部连接。\n'
+                '2. 打开美团 App 的目标门店点菜页，查看店招、图片墙和轮播海报。\n'
                 '3. 返回后查看图片响应次数和各类数量。响应为零时，软件暂未收到可识别的图片响应。\n'
-                '4. 未能确定类别的门店图收在「待确认」，可单独打包。长按图片可多选。',
+                '4. 只导出原文件。HTTPS 不解密，已缓存的图片可能不会发出请求。',
                 style: TextStyle(fontSize: 13, height: 1.7, color: theme.colorScheme.onSurfaceVariant),
               ),
             ),
@@ -569,7 +569,7 @@ class _MaterialCaptureTabState extends State<MaterialCaptureTab> {
               OutlinedButton.icon(
                 onPressed: widget.onGoCertTab,
                 icon: const Icon(Icons.verified_user_outlined, size: 18),
-                label: const Text('去安装根证书'),
+                label: const Text('检查连接方式'),
               ),
           ],
         ),
@@ -655,7 +655,7 @@ class _MaterialPreviewPageState extends State<_MaterialPreviewPage> {
       final msg = widget.item.isVideo
           ? '视频已保存到相册（Movies/门店素材）'
           : widget.item.usedCacheFallback
-              ? '已保存（原图拉取失败，存的是抓包缓存）'
+              ? '原图下载未确认'
               : '高清原图已保存到相册（Pictures/门店素材）';
       FlutterToastr.show(msg, context, duration: FlutterToastr.lengthLong);
     } else {
@@ -1007,151 +1007,3 @@ class _HistoryDetailPageState extends State<_HistoryDetailPage> {
   }
 }
 
-/// 证书与极简设置页：只留真正有用的证书安装、HTTPS 开关、防报错模式与缓存清理
-class MaterialCertTab extends StatefulWidget {
-  final ProxyServer proxyServer;
-  const MaterialCertTab({super.key, required this.proxyServer});
-
-  @override
-  State<MaterialCertTab> createState() => _MaterialCertTabState();
-}
-
-class _MaterialCertTabState extends State<MaterialCertTab> {
-  int _cacheBytes = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _refreshCacheSize();
-  }
-
-  Future<void> _refreshCacheSize() async {
-    final bytes = await MeituanImageCollector.instance.getCacheSizeBytes();
-    if (mounted) setState(() => _cacheBytes = bytes);
-  }
-
-  String _formatBytes(int bytes) {
-    if (bytes < 1024) return '${bytes}B';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)}KB';
-    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)}MB';
-  }
-
-  Future<void> _exportCert() async {
-    try {
-      final file = await CertificateManager.certificateFile();
-      final bytes = await file.readAsBytes();
-      final path = await FilePicker.saveFile(
-        fileName: 'ProxyPinCA.crt',
-        bytes: bytes,
-      );
-      if (!mounted) return;
-      if (path != null) {
-        FlutterToastr.show('ProxyPinCA.crt 已保存，请去系统设置安装 CA 证书', context, duration: FlutterToastr.lengthLong);
-      }
-    } catch (e) {
-      if (mounted) FlutterToastr.show('导出失败：$e', context);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final collector = MeituanImageCollector.instance;
-
-    return Scaffold(
-      backgroundColor: theme.colorScheme.surfaceContainerLowest,
-      appBar: AppBar(
-        elevation: 0,
-        title: const Text('证书与设置', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(12),
-        children: [
-          // 1. 证书安装卡片
-          Card(
-            margin: EdgeInsets.zero,
-            elevation: 0,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
-              side: BorderSide(color: theme.dividerColor.withValues(alpha: 0.45)),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('安装根证书（首次使用装一次即可）', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 8),
-                  Text(
-                    '第 1 步：点击下方按钮保存根证书（ProxyPinCA.crt）\n'
-                    '第 2 步：打开手机「设置 -> 安全 -> 加密和凭据 -> 安装证书 -> CA 证书」，选择刚保存的文件安装。\n'
-                    '提示：与 ProxyPin / 门店素材通用同一张根证书，装过一次无需重复安装。',
-                    style: TextStyle(fontSize: 13, height: 1.6, color: theme.colorScheme.onSurfaceVariant),
-                  ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.icon(
-                      onPressed: _exportCert,
-                      icon: const Icon(Icons.download_rounded, size: 18),
-                      label: const Text('保存根证书（ProxyPinCA.crt）'),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          // 2. 核心开关卡片
-          Card(
-            margin: EdgeInsets.zero,
-            elevation: 0,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
-              side: BorderSide(color: theme.dividerColor.withValues(alpha: 0.45)),
-            ),
-            child: Column(
-              children: [
-                SwitchListTile(
-                  title: const Text('启用 HTTPS 解码', style: TextStyle(fontSize: 14.5)),
-                  subtitle: const Text('关闭后无法获取装修原图', style: TextStyle(fontSize: 12)),
-                  value: widget.proxyServer.enableSsl,
-                  onChanged: (val) {
-                    widget.proxyServer.enableSsl = val;
-                    CertificateManager.cleanCache();
-                    widget.proxyServer.configuration.flushConfig();
-                    setState(() {});
-                  },
-                ),
-                const Divider(height: 1),
-                ValueListenableBuilder<bool>(
-                  valueListenable: collector.onlyMediaCdnSsl,
-                  builder: (context, cdnOnly, _) => SwitchListTile(
-                    title: const Text('防报错模式（素材 + 外卖菜单白名单）', style: TextStyle(fontSize: 14.5)),
-                    subtitle: const Text('推荐开启：解密图片/视频 CDN 与美团外卖商品接口，登录风控接口透传防报错', style: TextStyle(fontSize: 12)),
-                    value: cdnOnly,
-                    onChanged: (val) {
-                      collector.applySslCdnMode(widget.proxyServer.configuration, val);
-                      FlutterToastr.show(val ? '已开启防报错模式' : '已切换全域名解码模式', context);
-                    },
-                  ),
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  title: const Text('清理本地缓存', style: TextStyle(fontSize: 14.5)),
-                  subtitle: Text('当前占用 ${_formatBytes(_cacheBytes)}（不影响相册已存图片）', style: const TextStyle(fontSize: 12)),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () async {
-                    await collector.clearCacheFiles();
-                    await _refreshCacheSize();
-                    if (context.mounted) FlutterToastr.show('缓存已清理', context);
-                  },
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}

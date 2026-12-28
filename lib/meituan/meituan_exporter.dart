@@ -271,17 +271,8 @@ class MeituanExporter {
       for (int i = 0; i < decoItems.length; i += 4) {
         final batch = decoItems.skip(i).take(4).toList();
         await Future.wait(batch.map((item) async {
-          Uint8List? bytes = await _fetchBytes(item.originalUrl, timeoutSec: item.isVideo ? 45 : 20);
-          if ((bytes == null || bytes.length < 128) && item.rawUrl != item.originalUrl) {
-            bytes = await _fetchBytes(item.rawUrl);
-          }
-          if ((bytes == null || bytes.length < 128) && item.cachePath != null) {
-            final f = File(item.cachePath!);
-            if (f.existsSync()) {
-              bytes = await f.readAsBytes();
-            }
-          }
-          if (bytes != null && bytes.length >= 128) {
+          final bytes = await MeituanImageCollector.instance.fetchOriginal(item);
+          if (bytes != null) {
             final folder = _decorFolderName(item.kind);
             final ext = item.isVideo ? 'mp4' : _detectExt(bytes, item.originalUrl);
             final tail = _urlTail(item.originalUrl);
@@ -344,17 +335,8 @@ class MeituanExporter {
     for (int i = 0; i < items.length; i += 4) {
       final batch = items.skip(i).take(4).toList();
       await Future.wait(batch.map((item) async {
-        Uint8List? bytes = await _fetchBytes(item.originalUrl, timeoutSec: item.isVideo ? 45 : 20);
-        if ((bytes == null || bytes.length < 128) && item.rawUrl != item.originalUrl) {
-          bytes = await _fetchBytes(item.rawUrl);
-        }
-        if ((bytes == null || bytes.length < 128) && item.cachePath != null) {
-          final f = File(item.cachePath!);
-          if (f.existsSync()) {
-            bytes = await f.readAsBytes();
-          }
-        }
-        if (bytes != null && bytes.length >= 128) {
+        final bytes = await MeituanImageCollector.instance.fetchOriginal(item);
+        if (bytes != null) {
           final folder = _decorFolderName(item.kind);
           final ext = item.isVideo ? 'mp4' : _detectExt(bytes, item.originalUrl);
           final tail = _urlTail(item.originalUrl);
@@ -372,9 +354,10 @@ class MeituanExporter {
       }));
     }
 
+    if (saved == 0) throw StateError('没有下载到可验证的原文件，未打包预览图。');
     onProgress?.call('正在压缩 ZIP 包', items.length, items.length);
     final zipBytes = Uint8List.fromList(ZipEncoder().encode(archive));
-    final fileName = '美团装修原图_${saved}项_${_timestamp()}.zip';
+    final fileName = '美团装修原图_成功${saved}项_失败${items.length - saved}项_${_timestamp()}.zip';
     final file = await _writeExportFile(fileName, zipBytes);
 
     return ExportResultFile(
@@ -797,7 +780,6 @@ class MeituanExporter {
     if (uri == null) return null;
     final client = HttpClient();
     client.connectionTimeout = const Duration(seconds: 12);
-    client.badCertificateCallback = (_, __, ___) => true;
     client.findProxy = (_) => 'DIRECT';
     try {
       final req = await client.getUrl(uri);
