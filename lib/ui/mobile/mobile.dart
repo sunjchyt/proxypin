@@ -75,7 +75,7 @@ class MobileHomeState extends State<MobileHomePage> with WidgetsBindingObserver 
 
   late Future<void> _ready;
   bool _busy = false;
-  bool _vpn = false;
+  bool _vpn = true;
   String _info = '尚未启动';
   int _selfChecks = 0;
   int _peers = 0;
@@ -152,12 +152,13 @@ class MobileHomeState extends State<MobileHomePage> with WidgetsBindingObserver 
       await _ready;
       final config = widget.configuration;
       config.port = _port;
-      config.enableSsl = false;
+      config.enableSsl = true;
       config.enableSocks5 = false;
       config.enableSystemProxy = true;
+      MeituanImageCollector.instance.applySslCdnMode(config, true, flush: false);
       final srv = await proxyServer.start();
-      if (!srv.isRunning || !srv.serverSocket.address.isLoopback) {
-        throw StateError('监听地址异常，已停止');
+      if (!srv.isRunning) {
+        throw StateError('代理端口未正常启动，已停止');
       }
       final socket = await Socket.connect(InternetAddress.loopbackIPv4, _port, timeout: const Duration(seconds: 3));
       socket.destroy();
@@ -205,7 +206,7 @@ class MobileHomeState extends State<MobileHomePage> with WidgetsBindingObserver 
   Widget _connection() {
     final collector = MeituanImageCollector.instance;
     return Scaffold(
-      appBar: AppBar(title: const Text('连接检查 · 1.4.5')),
+      appBar: AppBar(title: const Text('连接检查 · 1.4.6')),
       body: ListView(padding: const EdgeInsets.all(18), children: [
         SegmentedButton<bool>(
           segments: const [

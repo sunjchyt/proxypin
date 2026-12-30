@@ -246,8 +246,9 @@ class MeituanImageCollector {
     if (_initialized) return;
     _initialized = true;
 
-    // Phone collector never terminates TLS. Only visible media routes are processed.
-    configuration.enableSsl = false;
+    // Default to CDN-only SSL decryption so native Meituan APIs pass through untouched
+    // while HTTPS media CDNs (p0/p1/img/s3plus.meituan.net) remain visible.
+    configuration.enableSsl = true;
     configuration.enableSocks5 = false;
     configuration.externalProxy = null;
     configuration.remoteHost = null;

@@ -161,15 +161,24 @@ abstract final class DecorRules {
     final shared = _shared.hasMatch(path);
     final markers = path + (u.hasQuery ? '?' + u.query.toLowerCase().replaceAll('%40', '@') : '');
     // Confirmed storefront CDN routes take precedence over field and pixel heuristics.
-    if (u.host == 'p0.meituan.net' || u.host == 'p1.meituan.net') {
+    if (u.host == 'p0.meituan.net' || u.host == 'p1.meituan.net' || u.host == 'img.meituan.net') {
       if (path.contains('/0.441.100/business/')) return (MeituanMediaKind.gallery, 120);
-      if (path.contains('/192.0.100/business/')) return (MeituanMediaKind.logo, 120);
-      // A padded header also occurs under the 1084 and 0.2448 routes.
-      if (path.contains('/business/') && markers.contains('pad_750w')) {
+      if (path.contains('/192.0.100/business/') || path.contains('/192.0.100/waimaipoi/')) {
+        return (MeituanMediaKind.logo, 120);
+      }
+      // Padded /business/ header (e.g. 1084.0.100/business/...@pad_750w_... or 0.2448.100/business/...@pad_750w_...)
+      if (path.contains('/business/') && (markers.contains('pad_750w') || markers.contains('@pad_'))) {
         return (MeituanMediaKind.signboard, 125);
       }
-      if (path.contains('/754.0.100/business/')) return (MeituanMediaKind.signboard, 120);
-      if (path.contains('/1084.0.100/business/')) return (MeituanMediaKind.poster, 120);
+      // Verified on Chaoyixing (2 posters) & Sixi Yunchu (1 poster 8505x2835): /754.0.100/business/ is always a poster banner.
+      if (path.contains('/754.0.100/business/')) return (MeituanMediaKind.poster, 120);
+      // /1084.0.100/business/ WITHOUT @pad_ and WITHOUT ?t= is merchant environment/kitchen photo pollution; require ?t= / &t=.
+      if (path.contains('/1084.0.100/business/')) {
+        if (u.queryParameters.containsKey('t') || markers.contains('?t=') || markers.contains('&t=')) {
+          return (MeituanMediaKind.poster, 120);
+        }
+        return other;
+      }
     }
     if (hint != null && hint.isCoreDecor) return (hint, 100);
     if (!store && !shared) return other;
@@ -193,9 +202,13 @@ abstract final class DecorRules {
       final hit = _geometry(pixels.$1, pixels.$2);
       if (hit != null && (store || dim != null)) return (hit, 80);
     }
-    if (w == 0 && h >= 300 && h <= 600 && store) return (MeituanMediaKind.gallery, 64);
-    if (h == 0 && w == 754) return (MeituanMediaKind.signboard, 62);
-    if (h == 0 && w == 1084) return (MeituanMediaKind.poster, 62);
+    if (w == 0 && h >= 380 && h <= 520 && store) return (MeituanMediaKind.gallery, 64);
+    if (h == 0 && w >= 700 && w <= 800 && store) return (MeituanMediaKind.poster, 62);
+    if (h == 0 && w >= 1000 && w <= 1200 && store) {
+      return (u.queryParameters.containsKey('t') || markers.contains('?t=') || markers.contains('&t='))
+          ? (MeituanMediaKind.poster, 62)
+          : other;
+    }
     if (w >= 120 && w <= 260 && h == 0 && store) return (MeituanMediaKind.logo, 55);
     if (h == 0 && w >= 680 && w <= 1150 && store && u.queryParameters.containsKey('t')) {
       return (MeituanMediaKind.poster, 52);

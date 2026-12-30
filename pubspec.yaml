@@ -2,7 +2,7 @@ name: proxypin
 description: ProxyPin
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 
-version: 1.4.5+47
+version: 1.4.6+48
 
 environment:
   sdk: '>=3.13.7 <4.0.0'
