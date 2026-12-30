@@ -167,7 +167,7 @@ abstract final class DecorRules {
         return (MeituanMediaKind.logo, 120);
       }
       // Padded /business/ header (e.g. 1084.0.100/business/...@pad_750w_... or 0.2448.100/business/...@pad_750w_...)
-      if (path.contains('/business/') && (markers.contains('pad_750w') || markers.contains('@pad_'))) {
+      if (path.contains('/business/') && markers.contains('pad_750w')) {
         return (MeituanMediaKind.signboard, 125);
       }
       // Verified on Chaoyixing (2 posters) & Sixi Yunchu (1 poster 8505x2835): /754.0.100/business/ is always a poster banner.
@@ -204,7 +204,7 @@ abstract final class DecorRules {
     }
     if (w == 0 && h >= 380 && h <= 520 && store) return (MeituanMediaKind.gallery, 64);
     if (h == 0 && w >= 700 && w <= 800 && store) return (MeituanMediaKind.poster, 62);
-    if (h == 0 && w >= 1000 && w <= 1200 && store) {
+    if (h == 0 && w >= 1000 && w <= 1200 && (store || shared)) {
       return (u.queryParameters.containsKey('t') || markers.contains('?t=') || markers.contains('&t='))
           ? (MeituanMediaKind.poster, 62)
           : other;
